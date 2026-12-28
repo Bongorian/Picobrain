@@ -1,6 +1,6 @@
 # Picobrainのロゴ
 
-[確定版のPicobrainロゴ](../assets/logo.png)を起動画面とメニューに使い、中央の橙色のマークをWindows CE用アイコンに使います。
+[確定版のPicobrainロゴ](../assets/logo.png)を起動画面とメニューに使い、中央の橙色のマークはSDに収録する `PICO5X/Picobrain.ico` に使っています。
 
 プレイ画面は黄色い外枠と紺色のPADを組み合わせ、絵本の見出しと音声オンに緑、ペン欄と選択位置に橙、ペン補正の十字に赤を使っています。メニューは紺地に白文字で、選択中の行は黄色です。 [起動画面](boot.png) [プレイ画面](preview.png) [メニュー](menu.png)
 

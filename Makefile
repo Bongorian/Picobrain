@@ -114,10 +114,11 @@ build/brain.elf: $(PORT_OBJECTS) $(CORE_OBJECTS) src/link.ld
 build/brain.zImage: build/brain.elf
 	$(CROSS_COMPILE)objcopy -O binary $< $@
 
-sd: build/brain.zImage build/DEMO.BIN build/PICO-SRC.ZIP
-	python3 tools/card.py "$(BRAIN_BOOT)" build/Picobrain-SD.img
+sd: build/brain.zImage build/PICO-SRC.ZIP
+	python3 tools/card.py "$(BRAIN_BOOT)" build/Picobrain-SD.img build/Picobrain-update.zip
 
-build/PICO-SRC.ZIP: Makefile README.md LICENSE NOTICE uEnv.txt $(wildcard assets/* docs/* patches/* src/* tools/*.* tests/*.* demos/pico-signal-relay/*.* demos/pico-signal-relay/Makefile demos/pico-signal-relay/src/* demos/pico-signal-relay/tools/*.py)
+build/PICO-SRC.ZIP: Makefile README.md LICENSE NOTICE uEnv.txt $(wildcard assets/* docs/* licenses/*.txt patches/* src/* tools/*.* tests/*.* demos/*.txt demos/*.md demos/tools/*.c demos/pico-*/Makefile demos/pico-*/README.md demos/pico-*/src/* demos/pico-*/tools/*.py demos/pico-*/assets/*)
+build/PICO-SRC.ZIP: demos/dist/Pico\ Spectrum.BIN demos/dist/Pico\ Spectrum.PBK demos/dist/Pico\ Signal\ Relay.BIN demos/dist/Pico\ Signal\ Relay.PBK
 	@mkdir -p $(@D)
 	python3 tools/source.py "$(PICO)" $@
 

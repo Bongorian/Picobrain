@@ -1,114 +1,134 @@
 # Picobrain
 
-<img src="assets/logo.png" width="320" alt="紺地に黄・緑・赤・橙・白のPicobrainロゴ">
+<img src="assets/logo.png" width="320" alt="Picobrain">
 
-**SHARP Brain PW-SH5 で遊ぶ、セガ・ピコのベアメタルエミュレーター。**
+**SHARP Brain PW-SH5で遊べるセガ・ピコのエミュレーターです。**
 
-キーボードを左、縦にしたディスプレイを右にして持ちます。上段はゲーム映像、中央は絵本の見開き、下段はタッチパネル。絵本と下段のどちらにもペンで直接触れられます。
+キーボードを左、画面を右にして縦に持ちます。上段にゲーム画面、中央に絵本の見開き、下段にペンで操作するPADが表示されます。中央と下段のどちらにも直接タッチできます。
 
-[SDイメージを入手](https://github.com/Bongorian/Picobrain/releases) · [起動手順](#起動) · [手持ちのカートリッジを使う](#手持ちのカートリッジを使う) · [ビルド](#ビルドと検証)
+[ダウンロード](https://github.com/Bongorian/Picobrain/releases) · [インストール](#インストール) · [操作](#操作) · [ROMと絵本の追加](#romと絵本の追加)
 
-<img src="docs/boot.png" width="226" alt="ロゴとカートリッジ確認を表示する起動画面"> <img src="docs/preview.png" width="226" alt="上段のゲーム画面、中央の見開き、下段のペン位置を表示する診断画面">
+<img src="docs/boot.png" width="226" alt="黄色の起動画面に表示されるPicobrainロゴ"> <img src="docs/preview.png" width="226" alt="上からPico Spectrumの映像、絵本、青いペン用PAD">
 
-起動画面と、付属の診断カートリッジをARM926エミュレーションで動かした画像です。
+## インストール
 
-## 起動
+**対応機種はSHARP Brain PW-SH5です。** 配布ファイルは [Releases](https://github.com/Bongorian/Picobrain/releases) にあります。
 
-1. [Releases](https://github.com/Bongorian/Picobrain/releases) から `Picobrain-SD.zip` を入手します。展開した `Picobrain-SD.img` のSHA-256は、同梱の `Picobrain-SD.img.sha256` で照合できます。
-2. イメージをディスクイメージ書き込みツールで、消去してよいmicroSDHCカードの**デバイス全体**に書き込みます。カードの既存データは消去されます。
-3. カードを挿し、純正メニューで **ホーム → アクセサリー → 追加コンテンツ → 追加アプリ・動画 → カード → Picobrain** を選びます。
-4. 起動後は **ROM LIBRARY** が開きます。作品名を選んで **決定** を押します。付属のデモは **Pico Diagnostic Demo** です。
-5. 純正環境に戻るには、本体背面の **RESET** を押します。
+| ファイル | 用途 |
+| --- | --- |
+| `Picobrain-SD.zip` | 新規インストール用。展開した `Picobrain-SD.img` を消去してよいmicroSDカード全体に書き込みます。既存データは消去されます。設定とステート用の専用領域が作られます。 |
+| `Picobrain-update.zip` | FAT32で使っているカードへの追加・更新用。展開した中身をカードのルートへコピーします。同じ名前のPicobrainファイルは更新されます。保存には、カード上にPicobrain専用の保存領域が必要です。 |
 
-既存のFAT32カードには、共存用の配布ZIPを展開できます。Picobrainは `アプリ/Picobrain/`、`PICO5X/`、`PBC5.txt`、`ROMS/PICO/` を使います。RetroBrainなどのアプリと同じカードに置けます。共存用ZIPはカードを初期化しません。
+SDイメージのFAT32領域は64 MiBです。既存カードの容量を使う場合は追加・更新用ZIPを使ってください。
+
+配布ZIPは `SHA256SUMS` で照合できます。SDイメージを展開した後は、同梱の `Picobrain-SD.img.sha256` でも照合できます。
+
+追加・更新版が使う場所は `アプリ/Picobrain/`、`PICO5X/`、`PBC5.txt`、`ROMS/PICO/` です。RetroBrainなどと同じカードに置けます。更新前に `PBC5.txt` の `fastmem` や `fullframes` を変更していた場合は、更新後のファイルにその値を反映してください。
+
+### 起動する
+
+1. SDカードを挿し、純正メニューで **ホーム → アクセサリー → 追加コンテンツ → 追加アプリ・動画 → カード → Picobrain** を選びます。
+2. **ROM LIBRARY** が開きます。作品名をペンでタップするか、上下キーで選んで **決定** を押します。
+3. 純正環境に戻るときは本体背面の **RESET** を押します。
+
+### 付属デモ
+
+| 作品 | 内容 |
+| --- | --- |
+| **Pico Spectrum** | 3種類の映像。ペンで中心を動かし、**決定**またはページ送りで演出を切り替えられます。 |
+| **Pico Signal Relay** | 5つの映像パートと40秒のオリジナル曲を収録。**音声**で出力をオンにし、**決定**で曲と演出を先頭から再生します。 |
+
+配布物に入っているROMはこの2本です。それぞれに絵本が付属します。[デモのソースとビルド手順](demos/BUILD.md)
 
 ## 操作
 
-| 操作 | PW-SH5 |
+| 操作 | 初期割り当て |
 | --- | --- |
-| ポーズメニュー | **戻る** |
-| ページを戻す／進める | **Z／X**。0〜6 |
-| ペン | 中央の見開きと下段に直接タッチ |
+| ポーズメニューを開く | **戻る** |
 | 十字キー | 矢印キー |
 | ピコの赤ボタン | **決定** |
-| カートリッジのリセット | **Backspace** |
-| 内蔵スピーカー | **音声**でオン／オフ。起動時はオフ |
+| 前／次のページ | **Z／X** |
+| ペン | 中央の絵本または下段のPADに直接タッチ |
+| カートリッジをリセット | **Backspace** |
+| 音声出力を切り替え | **音声**。起動時はオフ |
 
-メニューは **↑／↓** と **決定**、またはペンで操作します。**戻る** で前の画面へ戻り、最上段のメニューではゲームを再開します。
+メニューでは上下キーと **決定**、またはペンで項目を選びます。**戻る** で前の画面へ戻り、ポーズ画面からプレイを再開できます。
 
 | メニュー | 操作 |
 | --- | --- |
-| **ROM LIBRARY** | SDの `ROMS/PICO/` からカートリッジを選択。右端のバーをペンでドラッグ、または左右キーで一覧を送る |
-| **DISPLAY** | 上段の映像を **4 / 3**、中央に原寸表示する **1 / 1**、外周を少し切り取る **ZOOM** から選択。LCD更新は **AUTO**（通常は部分更新）または **FULL** |
-| **KEY MAPPING** | 操作を選んで、割り当てたいキーを押す。すでに使われているキーは割り当てを交換。**RESTORE DEFAULTS** で初期値に戻す |
-| **SAVE STATE / LOAD STATE** | 3つの共通スロットに途中経過を保存・読込。保存時と同じROMを開いてから読み込む |
-| **RESET** | 確認画面からカートリッジを再起動 |
-| **CALIBRATE PEN** | 3つの十字を順にタップしてペン座標を補正 |
-| **AUDIO** | 内蔵スピーカー／ヘッドホンを選択し、**VOLUME** を左右キーで調整。**TEST TONE** で選んだ出力先に短い確認音を鳴らす |
+| **ROM LIBRARY** | 左右キーで一覧を送ります。11件以上では右端のバーをペンでドラッグできます。 |
+| **DISPLAY** | **GAME SCALE** で4:3表示、原寸表示、ズームを選びます。**LCD REFRESH** で更新方式を選びます。 |
+| **KEY MAPPING** | 操作を選んで割り当てたいキーを押します。使用中のキーを指定した場合は割り当てが入れ替わります。**RESTORE DEFAULTS** で初期値に戻せます。 |
+| **SAVE STATE / LOAD STATE** | 3つの共有スロットで保存・読み込みを行います。読み込む前に保存時と同じROMを開いてください。絵本のページ番号も復元されます。 |
+| **RESET** | **RESET CARTRIDGE** を選ぶと、現在のカートリッジを最初からやり直します。 |
+| **CALIBRATE PEN** | 3つの十字を順にタップしてペン座標を補正します。 |
+| **AUDIO** | **OUTPUT** でスピーカー／ヘッドホンを選びます。**VOLUME** は左右キーで調整し、**TEST TONE** で出力を確認できます。 |
 
-メニューを開いている間はゲームが止まります。ステートにはゲームの途中経過と絵本のページ番号が含まれます。Picobrainの保存領域があるSDでは、表示設定、キー割り当て、ペン補正、音声の出力先と音量、ステートが電源を切った後もカードに残ります。
+保存領域があるカードでは、表示、キー割り当て、ペン補正、音声の設定とステートが電源を切った後も残ります。設定欄に **APPLIED FOR THIS SESSION** と出た場合は、その起動中だけ反映されています。
 
-診断カートリッジでは、ページをめくると見開きと上段の色が変わります。見開きと下段に触れるとペン位置が表示され、上段がそれぞれ異なる色になります。音声をオンにすると **決定** を押している間、確認音が鳴ります。
+## ROMと絵本の追加
 
-VJ Machineのような無音のカートリッジでも、**戻る → AUDIO → TEST TONE** でスピーカーやヘッドホンを確認できます。テストはゲームを一時停止した状態で、現在の出力先と音量を使います。
-
-通常は上段のゲーム映像と、変更があったUIの範囲をLCDへ転送します。ペンの表示や消去は帯が残らないよう全画面を一度に更新します。ゲーム映像1フレームの転送量は全画面更新の819,840バイトに対し、4:3では240,000バイト、320×224の原寸表示では143,360バイトです。実機の表示速度は未計測です。画面表示に問題が出る場合は、カードの `PBC5.txt` を `fullframes=1` に変更して再起動できます。[起動処理と表示の詳細](docs/boot.md)
-
-30 fpsを目標に、CPUが使うRAMのキャッシュを試せるようにしました。カードの `PBC5.txt` で `fastmem=1` にすると有効になります。初期値は `fastmem=0` です。[RAMキャッシュと音声タイミング](docs/boot.md#v060のramキャッシュと音声タイミング)
-
-## 手持ちのカートリッジを使う
-
-非圧縮のピコ用ROM（`.BIN`／`.PCO`、最大4 MiB）は、SDカードの `ROMS/PICO/` に入れます。一覧には最大256件表示します。英数字を使った長いファイル名は先頭35文字まで表示し、日本語などの名前にはFATの短縮名を使います。旧カードは `ROMS/PICO/` がない場合に限り、直下の `ROMS/` を読みます。
-
-絵本を追加するには、ROMと同じ名前で拡張子が `.PBK` のファイルを同じフォルダーに置きます。ROMを選ぶと、中央の見開きに絵本が表示され、ページ送りボタンで切り替わります。下の例では **Pico Spectrum.BIN** を選びます。
+非圧縮のピコ用ROM（`.BIN` または `.PCO`、最大4 MiB）を、SDカードの `ROMS/PICO/` にコピーします。絵本を使うときは、同名の `.PBK` を同じフォルダーに置きます。ROMを選ぶと、対応する絵本が表示されます。
 
 ```text
 ROMS/
 └── PICO/
-    ├── Pico Spectrum.BIN
-    └── Pico Spectrum.PBK
+    ├── My Cartridge.BIN
+    └── My Cartridge.PBK
 ```
 
-絵本を作るときは、見開きごとに左右を1枚にまとめた画像を指定します。ページ番号は0〜6で、省略したページは白紙になります。
+左右のページを1枚の画像にまとめ、Pillowを入れたPythonで次のコマンドを実行します。ページ番号は0〜6です。指定のないページは白紙になります。
 
 ```sh
-python3 tools/pack.py --book "Pico Spectrum.PBK" --page 0=cover.png --page 1=spread01.jpg
+python3 tools/pack.py --book "My Cartridge.PBK" --page 0=cover.png --page 1=spread01.jpg
 ```
 
-`--page` にはPillowが必要です。画像は縦横比を保って452×250の枠に収めます。従来のROMと絵本をまとめたPCO1パックも `ROMS/PICO/` に置けます。同名の `.PBK` がある場合はそちらのページを使います。パックに設定したタッチ範囲はそのまま適用します。SDカードでも `PICO5X/ROM-ADD.TXT` を確認できます。
+一覧は最大256件です。長い英数字の名前は先頭から表示し、日本語などの名前にはFATの短縮名を使います。旧カードでは `ROMS/PICO/` がない場合に `ROMS/` 直下を読みます。従来の絵本付きPCO1パックも扱えます。同名の `.PBK` を置くと、その絵本が優先されます。[SDカードに入っている追加ガイド](docs/ROM-ADD.TXT)
+
+## 動作確認
+
+PW-SH5実機で、ROMの起動、絵本との同時表示とページ送り、ペンの追従、内蔵スピーカーの確認音、設定とステートの保持を確認しました。Pico Signal Relayの映像と曲の同時再生はARM926モデルで通し確認済みです。実機での同デモの再生確認と、市販タイトルごとの互換性確認は今後の作業です。[起動と計測の詳細](docs/boot.md)
+
+画面表示に問題が出る場合は、SD上の `PBC5.txt` で `fullframes=1` を設定し、再起動してください。`fastmem=1` はRAMキャッシュを有効にします。配布時は `fastmem=0` です。[画面転送とRAMキャッシュ](docs/boot.md)
+
+## 元にした実装
+
+- **PicoDrive** をセガ・ピコのエミュレーションに使用しています。[PicoDrive](https://github.com/notaz/picodrive) · [使用したリビジョン](https://github.com/notaz/picodrive/commit/91a378c503e3ae7fa1966b19b55b18f234b98f60)
+- **binar-y** のPW-SH5向け音声、SD、タッチパネル、キー入力を参照し、同プロジェクトの起動部品を使用しています。[binar-y](https://github.com/Bongorian/binar-y) · [起動部品の出典](https://github.com/Bongorian/binar-y/blob/main/docs/boot-sources.md)
+- Brain Hackersの **BrainLILO** と **U-Boot Brain** を経由して、PW-SH5上でPicobrainを起動します。[BrainLILO](https://github.com/brain-hackers/brainlilo) · [U-Boot Brain](https://github.com/brain-hackers/u-boot-brain)
+- 付属デモは **SGDK** で作成しました。[SGDK](https://github.com/Stephane-D/SGDK)
 
 ## ビルドと検証
 
-BrainLILOとU-Bootで起動し、PicoDriveをARM926EJ-S上でベアメタル実行します。Linuxでは、Arm GNU Toolchainとnewlib、ホスト用のC/C++コンパイラ、Git、Python 3を使います。
+LinuxでArm GNU Toolchain、newlib、ホスト用のC/C++コンパイラ、Git、Python 3を使います。
 
 ```sh
 sudo apt install build-essential git patch gcc-arm-none-eabi binutils-arm-none-eabi \
   libnewlib-arm-none-eabi libnewlib-dev python3-venv
 make deps
-make -j
+make -j NEWLIB_INCLUDE=/usr/include/newlib NEWLIB_LIB=/usr/lib/arm-none-eabi/newlib
 make check
 ```
 
-ARM926試験はUnicorn 2を使用し、実際にリンクしたファームウェアで診断カートリッジを動かします。
+ARM926試験に使う診断カートリッジはテスト時に生成します。
 
 ```sh
 python3 -m venv .deps/venv
 . .deps/venv/bin/activate
 python -m pip install unicorn==2.1.4
-make emulate
+make emulate NEWLIB_INCLUDE=/usr/include/newlib NEWLIB_LIB=/usr/lib/arm-none-eabi/newlib
 ```
 
-SDイメージを生成するには `dosfstools`、`mtools`、binar-yのPW-SH5向け `vendor/boot.zip` が必要です。出力先は `build/Picobrain-SD.img` です。生成時にFAT32の内容を読み戻して照合します。[binar-yの起動部品と生成手順](https://github.com/Bongorian/binar-y/blob/main/docs/boot-sources.md)
+SDイメージと追加・更新用ZIPの生成には、`dosfstools`、`mtools`、binar-yの起動ZIPが必要です。生成したSDイメージはFAT32上のファイルを読み戻して照合します。[起動ZIPの入手・生成手順](https://github.com/Bongorian/binar-y/blob/main/docs/boot-sources.md)
 
 ```sh
 sudo apt install dosfstools mtools
-make sd BRAIN_BOOT=/path/to/binar-y/vendor/boot.zip
+make sd BRAIN_BOOT=/path/to/binar-y/vendor/boot.zip \
+  NEWLIB_INCLUDE=/usr/include/newlib NEWLIB_LIB=/usr/lib/arm-none-eabi/newlib
 ```
 
-- `CROSS_COMPILE` でツールチェーンの接頭辞を指定できます。分離インストールしたnewlibは `NEWLIB_INCLUDE` と `NEWLIB_LIB` で指定できます。
-- `make emulate` はブートZIPがあれば収録DTBを使い、単独のチェックアウトでは試験用DTBを生成します。GitHub Actionsではクロスビルド、ホスト試験、ARM926試験を実行します。
-- ARM926試験で、起動と診断ROMへの復帰、部分・全画面転送、ページ送り、両面のペン入力、PSG・ADPCMの発音データを確認します。SDHCのモデルを使って、メニューからのROM選択、表示設定、キー変更、リセット、ステートの保存と再起動後の復元も確認します。PW-SH5実機ではVJ Machineの起動、ステートの保存・復元、電源再投入後の設定とステートの保持を確認しました。LCD・ペン精度、内蔵スピーカー、市販タイトルの互換性は未確認です。[実機での計測結果](docs/boot.md#pw-sh5実機での計測)
+出力は `build/Picobrain-SD.img` と `build/Picobrain-update.zip` です。ツールチェーンの接頭辞は `CROSS_COMPILE`、分離インストールしたnewlibの場所は `NEWLIB_INCLUDE` と `NEWLIB_LIB` で指定できます。
 
 ## ライセンス
 
-PicoDriveと同じ非商用の条件で配布します。SDイメージには、ポートとPicoDriveの対応ソース `PICO-SRC.ZIP`、起動部品のソース `SOURCES.ZIP` が含まれます。[ライセンス](LICENSE) · [出典とクレジット](NOTICE)
+Picobrain本体はPicoDriveと同じ非商用条件で配布します。起動部品とSGDKにはそれぞれのライセンスが適用されます。配布物の `PICO5X/` には本体の対応ソース `PICO-SRC.ZIP`、起動部品のソース `boot-sources.zip`、ライセンスとクレジットを含めています。[本体のライセンス](LICENSE) · [出典とクレジット](NOTICE)

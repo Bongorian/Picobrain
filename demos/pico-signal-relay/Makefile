@@ -1,6 +1,6 @@
 # Set GDK to a built SGDK checkout and specify PREFIX for its 68000 tools.
 PREFIX ?= m68k-elf-
-WAV ?= music.wav
+WAV ?= assets/score.wav
 PICO_CORE ?= ../../.deps/picodrive
 export GDK PREFIX
 

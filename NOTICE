@@ -1,23 +1,38 @@
-Picobrain uses PicoDrive at 91a378c503e3ae7fa1966b19b55b18f234b98f60
-(https://github.com/notaz/picodrive). Refer to AUTHORS and COPYING in
-the matching source archive. The firmware port, diagnostic, and tools
-are offered under the same terms as PicoDrive for this distribution.
+Picobrain for SHARP Brain PW-SH5
+Copyright (c) 2026 Bongorian
+
+The Picobrain firmware, original demo sources, and tools are distributed
+under LICENSE. The firmware uses PicoDrive at
+91a378c503e3ae7fa1966b19b55b18f234b98f60.
+PicoDrive AUTHORS and COPYING are included in PICO-SRC.ZIP.
+https://github.com/notaz/picodrive/commit/91a378c503e3ae7fa1966b19b55b18f234b98f60
 
 Cyclone68000 at fe89d4e2fb7b876ec71d7a8ce66affbbdf91104d is used under
-the MAME option of its dual license. emu2413 at
-a1d5120903b75f93d3eb7690e34a29c0b4add903 retains its accompanying license.
-The GNU Arm Embedded runtime uses the GCC Runtime Library Exception
-and the newlib/libm runtimes retain their respective notices.
+the MAME option of its dual license. The accompanying source archive
+retains the notices for Cyclone and emu2413. The GNU Arm Embedded runtime
+uses the GCC Runtime Library Exception. Newlib and libm retain their
+respective upstream terms. Runtime notices are available under licenses/
+in the source archive and PICO5X/licenses/ on the card.
 
-The separate BrainLILO, exeopener, U-Boot and DTB boot files come from
-Bongorian's binar-y boot bundle. See SOURCES.ZIP and licenses/ on the card.
-No binar-y application executable or synthesizer content is used.
+The BrainLILO, exeopener, U-Boot Brain and DTB boot components come from
+Bongorian's binar-y boot bundle. The source and build notes are in
+PICO5X/boot-sources.zip, and the notices are in PICO5X/licenses/.
+Picobrain's tools/coexist.py applies the app-specific paths and driver
+names when the card files are built.
+https://github.com/Bongorian/binar-y/blob/main/docs/boot-sources.md
+https://github.com/brain-hackers/brainlilo
+https://github.com/brain-hackers/u-boot-brain
 
-PW-SH5 hardware references:
-- NXP i.MX28 Applications Processor Reference Manual, rev. 2.
-- PW-SH5 keyboard matrix and startup handoff in binar-y and Brain Hackers'
-  PW-SH5 device tree and U-Boot board configuration.
-- BU26154 hardware programming references from Mingyang Li,
-  Ayachika Kitazaki, and the hardware test notes in binar-y.
+The PW-SH5 audio, SD, touch and keypad implementations in binar-y served
+as hardware references, along with the i.MX28 Applications Processor
+Reference Manual, the Brain Hackers device tree and board initialization,
+and the BU26154 driver work of Mingyang Li and Ayachika Kitazaki.
+https://github.com/Bongorian/binar-y
 
-The bundled diagnostic cartridge and spreads are original test materials.
+The bundled cartridges and book spreads are Pico Spectrum and
+Pico Signal Relay. They were built with SGDK at d63c5bd24088bf4ef0cdb8ff371e0399ad6023fb.
+Its MIT notice is included
+in demos/SGDK-LICENSE.txt and PICO5X/licenses/sgdk.txt. The source archive
+contains the demo sources, book build inputs and the original Signal Relay
+soundtrack used to produce the cartridge ADPCM stream.
+https://github.com/Stephane-D/SGDK

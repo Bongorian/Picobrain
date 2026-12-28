@@ -3,12 +3,16 @@ from pathlib import Path
 import subprocess
 import sys
 from zipfile import ZIP_DEFLATED, ZipFile
+from card import DEMO_FILES
 
 PORT = (
-    "README.md", "Makefile", "uEnv.txt", "LICENSE", "NOTICE", "docs/*", "assets/*",
+    "README.md", "Makefile", "uEnv.txt", "LICENSE", "NOTICE", "licenses/*.txt", "docs/*", "assets/*",
     "patches/*", "src/*", "tools/*.c", "tools/*.py", "tools/*.sh", "tests/*.c", "tests/*.py",
-    "demos/pico-signal-relay/Makefile", "demos/pico-signal-relay/README.md",
-    "demos/pico-signal-relay/src/*.c", "demos/pico-signal-relay/tools/*.py",
+    "demos/SGDK-LICENSE.txt", "demos/BUILD.md", "demos/tools/*.c",
+    "demos/pico-*/Makefile", "demos/pico-*/README.md",
+    "demos/pico-*/src/*.c", "demos/pico-*/tools/*.py", "demos/pico-signal-relay/assets/*.png",
+    "demos/pico-signal-relay/assets/score.wav",
+    *(f"demos/dist/{name}" for name in DEMO_FILES),
 )
 CORE = ("AUTHORS", "COPYING", "pico", "cpu", "platform/common/upscale.h", "platform/common/input_pico.h")
 SUBMODULES = ("cpu/cyclone", "pico/sound/emu2413")

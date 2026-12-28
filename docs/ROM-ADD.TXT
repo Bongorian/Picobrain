@@ -1,26 +1,27 @@
 Picobrain に ROM と絵本を追加する
 
-1. PW-SH5をUSBストレージとして接続し、PCでSDカードを開きます。
-2. ピコ用の .BIN または .PCO を SDの ROMS/PICO/ にコピーします。
+1. PCでSDカードのFAT32領域を開きます。
+2. 非圧縮のピコ用 .BIN または .PCO を SDの ROMS/PICO/ にコピーします。
    フォルダーがなければ、SD直下に ROMS、その中に PICO を作成します。
-3. 絵本を使う場合は、ROMと同じ名前の .PBK を同じフォルダーにコピーします。
-4. SDを安全に取り外し、Picobrainを起動します。
-   ROM LIBRARY から作品名を選んで「決定」を押すと、ROMと絵本が開きます。
-
-SDカードの構成
+3. 絵本を使う場合は、拡張子以外が同じ名前の .PBK を同じ場所にコピーします。
+4. SDを安全に取り外してPicobrainを起動し、ROM LIBRARY でタイトルを選びます。
 
   ROMS/
     PICO/
-      Pico Spectrum.BIN  ROM
-      Pico Spectrum.PBK  オプションの絵本
-  PICO5X/ROM-ADD.TXT     この案内
+      My Cartridge.BIN  ROM
+      My Cartridge.PBK  絵本（任意）
+  PICO5X/
+    PICO.TXT            起動と操作
+    ROM-ADD.TXT         この案内
 
-ROMはZIPから取り出して PICO に直接置きます。一覧は最大256件です。
-右端のバーをペンでドラッグすると、一覧を上下に送れます。
-長い英数字の名前は先頭35文字まで、日本語などはFATの短縮名で表示します。
-絵本の作り方はPicobrainのREADMEにあります。
+ROMはZIPから取り出して PICO に直接置きます。非圧縮ROMは最大4 MiBです。
+一覧は最大256件です。11件以上で右端のバーをペンでドラッグできます。
+日本語などのファイル名には、一覧でFATの短縮名を使います。
 従来の絵本付きPCO1パックも PICO に置いて選べます。
 ROMS/PICO/ がない旧カードでは、ROMS/ 直下を一覧に表示します。
 
+画像からPBKを作る手順は、GitHubのREADMEにあります。
+https://github.com/Bongorian/Picobrain
+
 Copy extracted BIN or PCO files to ROMS/PICO/. Give a companion PBK the same
-name as its ROM. Choose the game in ROM LIBRARY after starting Picobrain.
+name as its ROM. Choose the cartridge in ROM LIBRARY after starting Picobrain.
