@@ -71,13 +71,15 @@ def check_audio_timing(cpu, addresses):
         cpu.reg_write(UC_ARM_REG_R0, arg)
         cpu.emu_start(addresses[name], stack, count=300000)
         assert cpu.reg_read(UC_ARM_REG_PC) == stack, name
+        return cpu.reg_read(UC_ARM_REG_R0)
 
+    length = 44100 // call("emulator_fps")
     call("PsndStartFrame")
     for chip in ("PSG", "PCM"):
         call("PsndDo" + chip, 0x7fffffff)
         call("PsndDo" + chip, 1)
     call("PsndGetSamples")
-    assert spans == [(addresses["samples"], 735)] * 2, spans
+    assert spans == [(addresses["samples"], length)] * 2, spans
 
 
 def run(nm, boot=None, mode="demo", model=5, force_full=False, lcd_fault=False,
@@ -382,6 +384,7 @@ if __name__ == "__main__":
     run(nm, boot, mode="fallback")
     run(nm, boot, mode="story", check_alignment=True)
     run(nm, boot, mode="story", check_alignment=True, fast_ram=True)
+    run(nm, boot, mode="story", pal=True, fast_ram=True)
     run(nm, boot, mode="story", force_full=True)
     run(nm, boot, mode="story", lcd_fault=True)
     run(nm, boot, mode="story", lcd_fault="stuck")
