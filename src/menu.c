@@ -85,6 +85,7 @@ void menu_open(struct Menu *menu, bool running, bool touch_down)
 
 unsigned game_keys(const struct Settings *settings, KeyMask physical)
 {
+    if (!physical) return 0;
     unsigned keys = 0;
     for (unsigned i = 0; i < GAME_KEYS; ++i)
         keys |= ((physical >> settings->binding[i]) & 1u) << i;

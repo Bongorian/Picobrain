@@ -16,6 +16,13 @@ reset:
     ldr r3, =bss_start
     ldr r4, =bss_end
     mov r5, #0
+    mov r6, #0
+    mov r7, #0
+    mov r8, #0
+    mov r9, #0
+    mov r10, #0
+    mov r11, #0
+    mov r12, #0
     bl clear_ram
     ldr r3, =dma_section_start
     ldr r4, =dma_section_end
@@ -29,7 +36,8 @@ reset:
 2:  b 2b
 
 clear_ram:
+    /* Both regions start and end on 64-byte boundaries. */
     cmp r3, r4
-    strlo r5, [r3], #4
+    stmialo r3!, {r5-r12}
     blo clear_ram
     bx lr

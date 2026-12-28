@@ -37,10 +37,19 @@ build/core/pico_int_offs.h: tools/render-offsets.c Makefile
 	$(ARM) $(CORE_CFLAGS) -S $< -o $@.s -MF build/core/render-offsets.d -MT $@
 	sed -n 's/^[[:space:]]*\(#define OFS_.*\)/\1/p' $@.s > $@
 
-build/core/pico/draw_arm.S: $(PICO)/pico/draw_arm.S patches/draw-arm-alignment.patch
+build/core/pico/draw_arm.S: $(PICO)/pico/draw_arm.S patches/draw-arm-alignment.patch patches/draw-solid-span.patch
 	@mkdir -p $(@D)
 	tr -d '\r' < $< > $@
 	patch --no-backup-if-mismatch --fuzz=0 $@ patches/draw-arm-alignment.patch
+	patch --no-backup-if-mismatch --fuzz=0 $@ patches/draw-solid-span.patch
+
+build/core/pico/sound/sn76496.c: $(PICO)/pico/sound/sn76496.c patches/psg-muted-span.patch
+	@mkdir -p $(@D)
+	tr -d '\r' < $< > $@
+	patch --no-backup-if-mismatch --fuzz=0 $@ patches/psg-muted-span.patch
+
+build/core/pico/sound/sn76496.o: build/core/pico/sound/sn76496.c Makefile src/core_trim.h
+	$(ARM) $(CORE_CFLAGS) -iquote $(PICO)/pico/sound -c $< -o $@
 
 build/core/pico/draw_arm.o: build/core/pico/draw_arm.S build/core/pico_int_offs.h
 	$(ARM) $(ARCH) -Ibuild/core -c $< -o $@
@@ -95,7 +104,17 @@ check: build/test
 	build/test
 	python3 tests/pack.py
 
-emulate: build/brain.zImage build/DEMO.BIN
+build/psg-reference.o: $(PICO)/pico/sound/sn76496.c
+	@mkdir -p $(@D)
+	$(CC) -O2 -Dsn76496_regs=reference_regs -DSN76496_init=reference_init \
+	  -DSN76496Write=reference_write -DSN76496Update=reference_update \
+	  -DSN76496Config=reference_config -DSN76496_set_clockrate=reference_set_clockrate -c $< -o $@
+
+build/psg-test: tests/psg.c build/core/pico/sound/sn76496.c build/psg-reference.o
+	$(CC) -O2 -I$(PICO)/pico/sound $^ -o $@
+
+emulate: build/brain.zImage build/DEMO.BIN build/psg-test
+	build/psg-test
 	python3 tests/arm.py "$(CROSS_COMPILE)nm" $(if $(EMULATE_BOOT),"$(EMULATE_BOOT)")
 	python3 tests/menu_arm.py "$(CROSS_COMPILE)nm" $(if $(EMULATE_BOOT),"$(EMULATE_BOOT)")
 

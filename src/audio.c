@@ -198,6 +198,14 @@ static bool dma_healthy(unsigned queued)
            !(MMIO(APBX + 0x20) & DMA_CH) && !(MMIO(SAIF + 0x10) & 0x60);
 }
 
+static void stereo_copy(uint32_t *out, const int16_t *in, unsigned count)
+{
+    for (unsigned i = 0; i < count; ++i) {
+        uint32_t sample = (uint16_t)in[i];
+        out[i] = sample | sample << 16;
+    }
+}
+
 static bool feed_dma(void)
 {
     for (unsigned i = 0; i < DMA_DEPTH; ++i) {
@@ -205,14 +213,15 @@ static bool feed_dma(void)
         if (!dma_healthy(queued)) return false;
         if (queued == DMA_DEPTH) return true;
 
-        for (unsigned j = 0; j < BLOCK; ++j) {
-            uint16_t sample = 0;
-            if (head != tail) {
-                sample = pcm_ring[tail];
-                tail = (tail + 1) % PCM_CAP;
-            }
-            playback[dma_slot][j] = sample | ((uint32_t)sample << 16);
-        }
+        unsigned samples = (head-tail) & (PCM_CAP-1);
+        if (samples > BLOCK) samples = BLOCK;
+        unsigned linear = PCM_CAP-tail;
+        if (linear > samples) linear = samples;
+        uint32_t *out = playback[dma_slot];
+        stereo_copy(out, pcm_ring+tail, linear);
+        stereo_copy(out+linear, pcm_ring, samples-linear);
+        memset(out+samples, 0, (BLOCK-samples) * sizeof *out);
+        tail = (tail+samples) % PCM_CAP;
         publish_dma();
         unsigned remaining = dma_queued();
         if (!dma_healthy(remaining) || remaining > queued) return false;

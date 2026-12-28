@@ -4,7 +4,7 @@ enum {
     CASE = 0xfe40, INK = 0x10a2, SURFACE = 0xffbb, RIM = 0x2982,
     TEXT = INK, SUBTLE = 0x51e0, ACCENT = 0xfc44, CORAL = 0xa900,
     PAPER = 0xffdf, PAPER_EDGE = 0xef1a, GUTTER = 0xc5eb,
-    GRID = 0x13d4, PAD = 0x25bd, WHITE = 0xffff, GREEN = 0x2ba8,
+    GRID = 0xb5bd, PAD = 0x2970, WHITE = 0xffff, GREEN = 0x2ba8,
     LOGO_W = 448, LOGO_H = 130,
 };
 
@@ -147,8 +147,8 @@ void view_pad(uint16_t *fb)
 {
     box(fb, PAD_X-2, PAD_Y-2, PAD_W+4, PAD_H+4, RIM);
     box(fb, PAD_X, PAD_Y, PAD_W, PAD_H, PAD);
-    for (unsigned x = PAD_X + 20; x < PAD_X + PAD_W - 15; x += 24)
-        for (unsigned y = PAD_Y + 16; y < PAD_Y + PAD_H - 12; y += 24)
+    for (unsigned x = PAD_X + 37; x < PAD_X + PAD_W - 30; x += 63)
+        for (unsigned y = PAD_Y + 29; y < PAD_Y + PAD_H - 23; y += 55)
             box(fb, x, y, 2, 2, GRID);
     for (unsigned x = PAD_X + 9; x < PAD_X + PAD_W; x += PAD_W - 24) {
         for (unsigned y = PAD_Y + 9; y < PAD_Y + PAD_H; y += PAD_H - 24) {

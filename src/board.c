@@ -251,14 +251,16 @@ void keys_init(void)
 KeyMask keys_read(void)
 {
     uint8_t rows[7] = {0};
-    /* The first nibble is the input row. The second selects the output. */
-    static const uint8_t positions[] = {
-        0x33, 0x42, 0x43, 0x41, 0x40, 0x61, 0x62, 0x30, 0x66, 0x44,
-        0x25, 0x22, 0x24, 0x26, 0x63, 0x13, 0x14, 0x11,
-        0x32, 0x34, 0x35, 0x36, 0x60, 0x64, 0x45, 0x31,
-        0x12, 0x10, 0x15, 0x16, 0x20, 0x21, 0x51, 0x52, 0x53, 0x54, 0x23, 0x55,
+    /* Physical key number plus one, indexed by output column and GPIO row. */
+    static const uint8_t key_at[7][8] = {
+        {0, 28, 31, 8, 5, 0, 0, 23},
+        {0, 18, 32, 26, 4, 0, 33, 6},
+        {0, 27, 12, 19, 2, 0, 34, 7},
+        {0, 16, 37, 1, 3, 0, 35, 15},
+        {0, 17, 13, 20, 10, 0, 36, 24},
+        {0, 29, 11, 21, 25, 0, 38, 0},
+        {0, 30, 14, 22, 0, 0, 0, 9}
     };
-    _Static_assert(sizeof positions == PHYSICAL_KEYS, "keyboard table size");
     const bool shared = sd_key_column_enabled();
     unsigned outputs = 0x1f0000;
     if (shared) outputs |= SD_POWER_PIN;
@@ -287,11 +289,11 @@ KeyMask keys_read(void)
     }
     unsigned stuck = rows[0] & rows[1] & rows[2] & rows[3] & rows[4] & rows[6];
     KeyMask result = 0;
-    for (unsigned i = 0; i < sizeof positions; ++i) {
-        unsigned row = positions[i] >> 4;
-        unsigned col = positions[i] & 15;
-        if ((rows[col] & ~stuck) & (1u << (row + (row >= 5))))
-            result |= UINT64_C(1) << i;
+    for (unsigned col = 0; col < 7; ++col) {
+        for (unsigned pressed = rows[col] & ~stuck; pressed; pressed &= pressed-1) {
+            unsigned key = key_at[col][__builtin_ctz(pressed)];
+            if (key) result |= UINT64_C(1) << (key-1);
+        }
     }
     return result;
 }

@@ -1,0 +1,20 @@
+--- a/pico/draw_arm.S
++++ b/pico/draw_arm.S
+@@ -1763,0 +1764,4 @@
++    cmp     r12, r7
++    cmpeq   r7, r7, ror #8
++    beq     .fl_solidRGB555     @ one palette lookup for eight identical indices
++
+@@ -1788,0 +1793 @@
++.fl_storeRGB555:
+@@ -1792,0 +1798,10 @@
++
++.fl_solidRGB555:
++    and     r4, lr, r12, lsl #1
++    ldrh    r4, [r3, r4]
++    orr     r4, r4, r4, lsl #16
++    mov     r5, r4
++    mov     r8, r4
++    mov     r12, r4
++    subs    r2, r2, #1
++    b       .fl_storeRGB555

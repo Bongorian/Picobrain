@@ -1,0 +1,63 @@
+--- a/pico/sound/sn76496.c
++++ b/pico/sound/sn76496.c
+@@ -134,0 +135,34 @@
++	/* A silent mix still advances noise. The muted noise loop consumes at
++	 * most one LFSR event per sample and discards any remainder on a reload.
++	 * Batch the whole span without writing zeros back to the PCM buffer. */
++	if (length > 0 && !(R->Volume[0] | R->Volume[1] | R->Volume[2] | R->Volume[3]) &&
++			R->Period[3] > 0 && R->Count[3] >= 0) {
++		unsigned count = R->Count[3];
++		unsigned period = R->Period[3];
++		unsigned until = count ? (count + STEP - 1) / STEP : 1;
++		R->Count[0] = R->Count[1] = R->Count[2] = 0;
++		R->Output[0] = R->Output[1] = R->Output[2] = 0;
++		if ((unsigned)length < until) {
++			R->Count[3] = count - (unsigned)length * STEP;
++		} else {
++			unsigned stride = (period + STEP - 1) / STEP;
++			unsigned rest = (unsigned)length - until;
++			unsigned events = 1 + rest / stride;
++			unsigned rng = R->RNG;
++			unsigned bit;
++			R->Count[3] = period - (rest % stride) * STEP;
++			do {
++				bit = rng & 1;
++				rng >>= 1;
++				if (bit) rng ^= R->NoiseFB;
++			} while (--events);
++			R->RNG = rng;
++			R->Output[3] = bit;
++		}
++		return;
++	}
++
++	/* The register values stay fixed until the caller advances to the next
++	 * write. An inaudible tone needs its counters reset, but no mixing. */
++	const int volume[4] = {R->Volume[0], R->Volume[1], R->Volume[2], R->Volume[3]};
++
+@@ -146,0 +181,4 @@
++			if (!volume[i]) {
++				R->Count[i] = R->Output[i] = 0;
++				continue;
++			}
+@@ -157 +195 @@
+-			if (R->Count[i] < -2*R->Period[i] || R->Volume[i] == 0) {
++			if (R->Count[i] < -2*R->Period[i]) {
+@@ -202 +240 @@
+-		} while (left > 0 && R->Volume[3]);
++		} while (left > 0 && volume[3]);
+@@ -208,2 +246,2 @@
+-				vol[0] * R->Volume[0] + vol[1] * R->Volume[1] +
+-				vol[2] * R->Volume[2] + vol[3] * R->Volume[3];
++				vol[0] * volume[0] + vol[1] * volume[1] +
++				vol[2] * volume[2] + vol[3] * volume[3];
+@@ -219,2 +257,2 @@
+-				vol[0] * R->Volume[0] * P(4) + vol[1] * R->Volume[1] * P(5) +
+-				vol[2] * R->Volume[2] * P(6) + vol[3] * R->Volume[3] * P(7);
++				vol[0] * volume[0] * P(4) + vol[1] * volume[1] * P(5) +
++				vol[2] * volume[2] * P(6) + vol[3] * volume[3] * P(7);
+@@ -222,2 +260,2 @@
+-				vol[0] * R->Volume[0] * P(0) + vol[1] * R->Volume[1] * P(1) +
+-				vol[2] * R->Volume[2] * P(2) + vol[3] * R->Volume[3] * P(3);
++				vol[0] * volume[0] * P(0) + vol[1] * volume[1] * P(1) +
++				vol[2] * volume[2] * P(2) + vol[3] * volume[3] * P(3);
