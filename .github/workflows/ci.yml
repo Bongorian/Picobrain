@@ -1,0 +1,35 @@
+name: Build and test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install ARM and host dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y build-essential \
+            gcc-arm-none-eabi binutils-arm-none-eabi libnewlib-arm-none-eabi \
+            libnewlib-dev python3-venv
+          python3 -m venv .deps/venv
+          .deps/venv/bin/python -m pip install unicorn==2.1.4
+      - name: Fetch pinned PicoDrive sources
+        run: make deps
+      - name: Build firmware and run host tests
+        run: make -j2 all check NEWLIB_INCLUDE=/usr/include/newlib NEWLIB_LIB=/usr/lib/arm-none-eabi/newlib
+      - name: Run the diagnostic cartridge on ARM926
+        run: |
+          . .deps/venv/bin/activate
+          make emulate EMULATE_BOOT= NEWLIB_INCLUDE=/usr/include/newlib NEWLIB_LIB=/usr/lib/arm-none-eabi/newlib

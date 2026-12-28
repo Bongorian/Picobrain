@@ -1,0 +1,88 @@
+#include "view.h"
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+
+static uint16_t fb[LCD_W * LCD_H];
+static uint16_t input[BOOK_W * BOOK_H];
+static struct Video source;
+
+static uint16_t pixel(unsigned x, unsigned y)
+{
+    return fb[landscape_index(x, y)];
+}
+
+static void put32(uint8_t *p, uint32_t n)
+{
+    for (unsigned i = 0; i < 4; ++i) p[i] = n >> (8*i);
+}
+
+int main(void)
+{
+    assert(landscape_index(0, 0) == (LCD_H-1)*LCD_W);
+    assert(landscape_index(PORTRAIT_W-1, PORTRAIT_H-1) == LCD_W-1);
+
+    uint8_t bundle[48 + 0x200] = {0};
+    struct Story story;
+    assert(!story_open(&story, NULL, 0));
+    struct Point p = portrait_touch(&story, 0, 4095);
+    assert(p.x == PORTRAIT_W-1 && p.y == 0);
+    p = portrait_touch(&story, 4095, 0);
+    assert(p.x == 0 && p.y == PORTRAIT_H-1);
+
+    put32(bundle, 0x314f4350);
+    put32(bundle+4, sizeof bundle);
+    put32(bundle+8, 0x200);
+    put32(bundle+40, 4095u << 16);
+    put32(bundle+44, 4095u << 16);
+    assert(story_open(&story, bundle, sizeof bundle) && story.rom == bundle+48);
+    put32(bundle+12, sizeof bundle);
+    assert(!story_open(&story, bundle, sizeof bundle));
+    assert(!story.rom && story.right == 4095);
+    put32(bundle+12, 0);
+    assert(!story_open(&story, bundle, sizeof bundle-1));
+    put32(bundle+44, 0);
+    assert(!story_open(&story, bundle, sizeof bundle));
+
+    struct Contact contact = {0};
+    struct Touch t = {{BOOK_X, BOOK_Y}, true};
+    struct Pen pen = story_pen(&contact, t);
+    assert(pen.down && pen.x == 0x03c && pen.y == 0x2f8);
+    t.pos.y = PAD_Y;
+    assert(!story_pen(&contact, t).down);
+    t.pos.y = BOOK_Y;
+    assert(!story_pen(&contact, t).down);
+    t.down = false;
+    assert(!story_pen(&contact, t).down);
+    t = (struct Touch){{PAD_X+PAD_W-1, PAD_Y+PAD_H-1}, true};
+    pen = story_pen(&contact, t);
+    assert(pen.down && pen.x == 0x03c+319 && pen.y == 0x1fc+223);
+    assert(page_move(0, KEY_PREV) == 0 && page_move(1, KEY_PREV) == 0);
+    assert(page_move(0, KEY_NEXT) == 1 && page_move(6, KEY_NEXT) == 6);
+    assert(page_move(3, KEY_PREV | KEY_NEXT) == 3);
+
+    view_background(fb, true);
+    input[0] = 0x1234;
+    input[BOOK_W*BOOK_H-1] = 0xabcd;
+    view_book(fb, input, 0);
+    assert(pixel(BOOK_X, BOOK_Y) == 0x1234);
+    assert(pixel(BOOK_X+BOOK_W-1, BOOK_Y+BOOK_H-1) == 0xabcd);
+    view_pad(fb);
+    const uint16_t before = pixel(PAD_X, PAD_Y);
+    p = (struct Point){PAD_X, PAD_Y};
+    view_pen(fb, p, false);
+    assert(pixel(PAD_X, PAD_Y) != before);
+    view_pen(fb, p, true);
+    assert(pixel(PAD_X, PAD_Y) == before);
+    assert(pixel(BOOK_X, BOOK_Y) == 0x1234);
+
+    source.x = 32;
+    source.y = 8;
+    source.w = 256;
+    source.h = 224;
+    source.pixels[8][32] = 0x7777;
+    view_video(fb, &source);
+    assert(pixel(TV_X+(TV_W-400)/2, TV_Y) == 0x7777);
+    assert(pixel(BOOK_X, BOOK_Y) == 0x1234);
+    puts("Story pack, rotated video, pen surfaces and page keys: OK");
+}

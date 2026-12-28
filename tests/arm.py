@@ -1,0 +1,181 @@
+"""Run the linked ARM926 firmware against synthetic SH5 display/input hardware."""
+from pathlib import Path
+import struct
+import subprocess
+import sys
+import zlib
+from zipfile import ZipFile
+
+from unicorn import UC_ARCH_ARM, UC_HOOK_CODE, UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE, UC_MODE_ARM, Uc
+from unicorn.arm_const import UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_CPU_ARM_926
+
+BASE, PACK, DTB = 0x42000000, 0x43000000, 0x47b65000
+LCD, TIMER, PIN, ADC = 0x80030000, 0x8001c0c0, 0x80018000, 0x80050000
+W, H = 854, 480
+
+
+def portrait(raw, x, y):
+    return struct.unpack_from("<H", raw, 2*((H-1-x)*W+y))[0]
+
+
+def picture(path, raw):
+    def chunk(name, data):
+        return struct.pack(">I", len(data)) + name + data + struct.pack(">I", zlib.crc32(name+data))
+
+    rgb = bytearray()
+    for y in range(W):
+        rgb.append(0)
+        for x in range(H):
+            pixel = portrait(raw, x, y)
+            rgb.extend(((pixel >> 11)*255//31, (pixel >> 5 & 63)*255//63, (pixel & 31)*255//31))
+    path.write_bytes(b"\x89PNG\r\n\x1a\n" +
+                     chunk(b"IHDR", struct.pack(">IIBBBBB", H, W, 8, 2, 0, 0, 0)) +
+                     chunk(b"IDAT", zlib.compress(rgb)) + chunk(b"IEND", b""))
+
+
+def device_tree(model, boot):
+    if boot:
+        with ZipFile(boot) as archive:
+            return archive.read(f"imx28-pwsh{model}.dtb")
+
+    # The test board only needs the root compatible property for model detection.
+    compatible = f"sharp,pw-sh{model}".encode() + b"\0"
+    names = b"compatible\0"
+    reserve = bytes(16)
+    tree = struct.pack(">5I", 1, 0, 3, len(compatible), 0)
+    tree += compatible + bytes(-len(compatible) % 4) + struct.pack(">2I", 2, 9)
+    tree_offset = 40 + len(reserve)
+    names_offset = tree_offset + len(tree)
+    header = struct.pack(">10I", 0xd00dfeed, names_offset + len(names), tree_offset,
+                         names_offset, 40, 17, 16, 0, len(names), len(tree))
+    return header + reserve + tree + names
+
+
+def run(nm, boot=None, demo=True, model=5):
+    image = Path("build/brain.zImage").read_bytes()
+    assert struct.unpack_from("<III", image, 36) == (0x016f2818, BASE, BASE+len(image))
+    addresses = {}
+    for line in subprocess.check_output([nm, "build/brain.elf"], text=True).splitlines():
+        fields = line.split()
+        if len(fields) == 3:
+            addresses[fields[2]] = int(fields[0], 16)
+
+    dt = device_tree(model, boot)
+    story = Path("build/DEMO.BIN").read_bytes()
+    cpu = Uc(UC_ARCH_ARM, UC_MODE_ARM)
+    cpu.ctl_set_cpu_model(UC_CPU_ARM_926)
+    cpu.mem_map(BASE, 0x1700000)
+    cpu.mem_map(DTB, 0x10000)
+    cpu.mem_map(0x80000000, 0x100000)
+    cpu.mem_write(BASE, image)
+    cpu.mem_write(DTB, dt)
+    if demo:
+        cpu.mem_write(PACK, story)
+        cpu.mem_write(PACK-16, struct.pack("<I", len(story)))
+    cpu.reg_write(UC_ARM_REG_R1, 2531)
+    cpu.reg_write(UC_ARM_REG_R2, DTB)
+
+    def reg(addr):
+        return struct.unpack("<I", cpu.mem_read(addr, 4))[0]
+
+    def setreg(addr, value):
+        cpu.mem_write(addr, struct.pack("<I", value))
+
+    elapsed = 0
+    frames = []
+    pen_history = []
+    page_colors = []
+    heard_pcm = {"adpcm": False, "psg": False}
+
+    # The held X key advances exactly once. Then exercise a drag across
+    # both independently touch-sensitive surfaces with a release in between.
+    def input_state():
+        n = len(frames)
+        key_x = 4 <= n < 8 or 19 <= n < 22
+        red = 9 <= n < 19
+        touch = (125, 440) if 8 <= n < 12 else (140, 746) if 12 <= n < 15 or n >= 16 else None
+        return key_x, red, touch
+
+    def read(_cpu, _kind, address, _size, _value, _data):
+        nonlocal elapsed
+        if address == TIMER:
+            elapsed += 37
+            setreg(TIMER, elapsed)
+        elif address == PIN + 0x940:
+            x, red, _ = input_state()
+            rows = 0
+            if x and reg(PIN + 0x740) & 0x100 and reg(PIN + 0xb40) & 0x100:
+                rows |= 1 << 2
+            if red and reg(PIN + 0x720) & (1 << 20) and reg(PIN + 0xb20) & (1 << 20):
+                rows |= 1
+            setreg(address, rows)
+        elif address == ADC + 0x40:
+            setreg(address, int(input_state()[2] is not None))
+
+    def write(_cpu, _kind, address, _size, value, _data):
+        if PIN <= address < PIN+0xc00 or ADC <= address < ADC+0x150 or LCD <= address < LCD+0x70:
+            if address & 15 in (4, 8):
+                alias_base = address & ~15
+                before = reg(alias_base)
+                setreg(alias_base, before | value if address & 15 == 4 else before & ~value)
+
+        if address == LCD + 4 and value & (1 << 31):
+            setreg(LCD, reg(LCD) | (1 << 30))
+        if address == ADC + 4 and value & 64:
+            touch = input_state()[2]
+            if touch:
+                which = reg(ADC+0x140) >> 24 & 15
+                result = touch[1]*4095//(W-1) if which == 3 else touch[0]*4095//(H-1)
+                setreg(ADC+0xb0, result)
+                setreg(ADC+0x10, reg(ADC+0x10) | 64)
+
+        if address == LCD + 4 and value & 1:
+            setreg(LCD, reg(LCD) & ~1)
+            if reg(LCD+0x30) != (H << 16) | W:
+                return
+            frame = bytes(cpu.mem_read(reg(LCD+0x40), W*H*2))
+            frames.append(frame)
+            pen_x, pen_y, page = struct.unpack("<III", cpu.mem_read(addresses["PicoPicohw"], 12))
+            pen_history.append((pen_x, pen_y, page))
+            page_colors.append(portrait(frame, 176, 459))
+            if len(frames) >= (25 if demo else 2):
+                cpu.emu_stop()
+
+    def receive_pcm(_cpu, _address, _size, _data):
+        source = cpu.reg_read(UC_ARM_REG_R0)
+        samples = cpu.reg_read(UC_ARM_REG_R1)
+        assert 0 < samples <= 884
+        if any(cpu.mem_read(source, samples * 2)):
+            channel = "psg" if input_state()[1] else "adpcm"
+            heard_pcm[channel] = True
+
+    cpu.hook_add(UC_HOOK_MEM_READ, read, begin=0x80000000, end=0x800fffff)
+    cpu.hook_add(UC_HOOK_MEM_WRITE, write, begin=0x80000000, end=0x800fffff)
+    cpu.hook_add(UC_HOOK_CODE, receive_pcm, begin=addresses["audio_push"], end=addresses["audio_push"])
+    cpu.emu_start(BASE, 0, count=175_000_000 if demo and model == 5 else 5_000_000)
+    if model != 5:
+        assert not frames
+        return
+    if not demo:
+        assert len(frames) == 2
+        assert portrait(frames[-1], 195, 136) != portrait(frames[-1], 195, 127)
+        return
+    assert len(frames) == 25, len(frames)
+    assert {page for _, _, page in pen_history} == {0, 1, 2}, pen_history
+    assert any(0x2f8 <= y <= 0x3d7 for _, y, _ in pen_history), pen_history
+    assert any(0x1fc <= y <= 0x2db for _, y, _ in pen_history), pen_history
+    assert any(y & 0x8000 for _, y, _ in pen_history[12:16]), pen_history
+    assert any(portrait(frame, 139, 745) == 0x7fe9 for frame in frames[16:]), "pen cursor absent"
+    assert len(set(page_colors[2:])) == 3, page_colors
+    assert len({portrait(frame, 222, 132) for frame in frames[4:]}) >= 3, "VDP did not reflect pen regions"
+    assert all(heard_pcm.values()), heard_pcm
+    picture(Path("build/Picobrain-preview.png"), frames[-1])
+
+
+if __name__ == "__main__":
+    nm = sys.argv[1]
+    boot = sys.argv[2] if len(sys.argv) > 2 else None
+    run(nm, boot)
+    run(nm, boot, demo=False)
+    run(nm, boot, demo=False, model=4)
+    print("ARM926 boot, original cartridge, 3-panel layout, pen, page, PSG, ADPCM, and model guard: OK")

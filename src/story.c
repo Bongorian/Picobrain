@@ -1,0 +1,112 @@
+#include "story.h"
+
+enum { HEADER_SIZE = 48, ROM_LIMIT = 0x400000, PAGE_SIZE = 2 * BOOK_W * BOOK_H };
+
+static uint32_t read32(const uint8_t *p)
+{
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+bool story_open(struct Story *story, const void *data, size_t size)
+{
+    const uint8_t *bytes = data;
+    struct Story result = {.right = 4095, .top = 4095};
+
+    *story = result;
+    if (!bytes || size < HEADER_SIZE || size > STORY_LIMIT ||
+        read32(bytes) != 0x314f4350 || read32(bytes + 4) != size)
+        return false;
+    const uint32_t rom_size = read32(bytes + 8);
+    if (rom_size < 0x200 || rom_size > ROM_LIMIT || rom_size > size - HEADER_SIZE)
+        return false;
+    size_t next = (HEADER_SIZE + rom_size + 3u) & ~3u;
+    if (next > size)
+        return false;
+    for (unsigned i = 0; i < STORY_PAGES; ++i) {
+        const uint32_t offset = read32(bytes + 12 + 4 * i);
+        if (!offset)
+            continue;
+        if (offset != next || PAGE_SIZE > size - next)
+            return false;
+        result.pages[i] = (const uint16_t *)(const void *)(bytes + offset);
+        next += PAGE_SIZE;
+    }
+    if (next != size)
+        return false;
+
+    const uint32_t h = read32(bytes + 40);
+    const uint32_t v = read32(bytes + 44);
+    result.left = h & 0xffff;
+    result.right = h >> 16;
+    result.bottom = v & 0xffff;
+    result.top = v >> 16;
+    if (result.left >= result.right || result.right > 4095 ||
+        result.bottom >= result.top || result.top > 4095)
+        return false;
+    result.rom = bytes + HEADER_SIZE;
+    result.rom_size = rom_size;
+    *story = result;
+    return true;
+}
+
+static unsigned scale(unsigned value, unsigned low, unsigned high, unsigned end)
+{
+    if (value <= low) return 0;
+    if (value >= high) return end;
+    return (value - low) * end / (high - low);
+}
+
+struct Point portrait_touch(const struct Story *s, unsigned rx, unsigned ry)
+{
+    /* Clockwise rotation. Native X becomes portrait Y and SH5 raw Y
+       already grows upwards, towards portrait X. */
+    return (struct Point){
+        scale(ry, s->bottom, s->top, PORTRAIT_W - 1),
+        scale(rx, s->left, s->right, PORTRAIT_H - 1),
+    };
+}
+
+size_t landscape_index(unsigned x, unsigned y)
+{
+    return (size_t)(LCD_H - 1 - x) * LCD_W + y;
+}
+
+static enum Surface hit(struct Point p)
+{
+    if (p.x >= BOOK_X && p.x < BOOK_X + BOOK_W &&
+        p.y >= BOOK_Y && p.y < BOOK_Y + BOOK_H)
+        return SURFACE_BOOK;
+    if (p.x >= PAD_X && p.x < PAD_X + PAD_W &&
+        p.y >= PAD_Y && p.y < PAD_Y + PAD_H)
+        return SURFACE_PAD;
+    return SURFACE_NONE;
+}
+
+struct Pen story_pen(struct Contact *contact, struct Touch touch)
+{
+    enum Surface surface = hit(touch.pos);
+    if (touch.down && !contact->down)
+        contact->surface = surface;
+    if (!touch.down || surface != contact->surface)
+        contact->surface = SURFACE_NONE;
+    contact->down = touch.down;
+    if (contact->surface == SURFACE_NONE)
+        return (struct Pen){0};
+
+    const bool book = contact->surface == SURFACE_BOOK;
+    unsigned x = touch.pos.x - (book ? BOOK_X : PAD_X);
+    unsigned y = touch.pos.y - (book ? BOOK_Y : PAD_Y);
+    return (struct Pen){
+        0x03c + x * 319 / ((book ? BOOK_W : PAD_W) - 1),
+        (book ? 0x2f8 : 0x1fc) + y * 223 / ((book ? BOOK_H : PAD_H) - 1),
+        true,
+    };
+}
+
+unsigned page_move(unsigned page, unsigned presses)
+{
+    unsigned turn = presses & (KEY_PREV | KEY_NEXT);
+    if (turn == KEY_PREV && page > 0) return page - 1;
+    if (turn == KEY_NEXT && page + 1 < STORY_PAGES) return page + 1;
+    return page;
+}

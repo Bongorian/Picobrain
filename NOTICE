@@ -1,0 +1,23 @@
+Picobrain uses PicoDrive at 91a378c503e3ae7fa1966b19b55b18f234b98f60
+(https://github.com/notaz/picodrive). Refer to AUTHORS and COPYING in
+the matching source archive. The firmware port, diagnostic, and tools
+are offered under the same terms as PicoDrive for this distribution.
+
+Cyclone68000 at fe89d4e2fb7b876ec71d7a8ce66affbbdf91104d is used under
+the MAME option of its dual license. emu2413 at
+a1d5120903b75f93d3eb7690e34a29c0b4add903 retains its accompanying license.
+The GNU Arm Embedded runtime uses the GCC Runtime Library Exception
+and the newlib/libm runtimes retain their respective notices.
+
+The separate BrainLILO, exeopener, U-Boot and DTB boot files come from
+Bongorian's binar-y boot bundle. See SOURCES.ZIP and licenses/ on the card.
+No binar-y application executable or synthesizer content is used.
+
+PW-SH5 hardware references:
+- NXP i.MX28 Applications Processor Reference Manual, rev. 2.
+- PW-SH5 keyboard matrix and startup handoff in binar-y and Brain Hackers'
+  PW-SH5 device tree and U-Boot board configuration.
+- BU26154 hardware programming references from Mingyang Li,
+  Ayachika Kitazaki, and the hardware test notes in binar-y.
+
+The bundled diagnostic cartridge and spreads are original test materials.

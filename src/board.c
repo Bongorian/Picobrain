@@ -1,0 +1,268 @@
+#include "board.h"
+#include <string.h>
+
+void wait_us(unsigned duration)
+{
+    uint32_t start = now_us();
+    while (now_us() - start < duration) {}
+}
+
+bool wait_clear(uint32_t address, uint32_t mask, unsigned timeout)
+{
+    uint32_t start = now_us();
+    while (MMIO(address) & mask)
+        if (now_us() - start >= timeout) return false;
+    return true;
+}
+
+static uint32_t be32(const uint8_t *p)
+{
+    return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3];
+}
+
+bool model_is_sh5(const void *data, size_t available)
+{
+    const uint8_t *dt = data;
+    if (available < 40 || be32(dt) != 0xd00dfeed)
+        return false;
+    const size_t total = be32(dt + 4), tree = be32(dt + 8), names = be32(dt + 12);
+    const size_t names_size = be32(dt + 32), tree_size = be32(dt + 36);
+    if (total > available || total > 0x100000 || tree > total || names > total ||
+        tree_size > total - tree || names_size > total - names ||
+        tree_size < 8 || be32(dt + tree) != 1 || dt[tree + 4])
+        return false;
+    const size_t end = tree + tree_size;
+    for (size_t p = tree + 8; p + 4 <= end;) {
+        const unsigned tag = be32(dt + p);
+        p += 4;
+        if (tag == 4) continue;
+        if (tag != 3 || end - p < 8) return false;
+        size_t length = be32(dt + p), name = be32(dt + p + 4);
+        p += 8;
+        if (length > end - p || name >= names_size) return false;
+        if (names_size - name >= sizeof "compatible" &&
+            !memcmp(dt + names + name, "compatible", sizeof "compatible"))
+            return length >= sizeof "sharp,pw-sh5" &&
+                   !memcmp(dt + p, "sharp,pw-sh5", sizeof "sharp,pw-sh5");
+        p += (length + 3) & ~3u;
+    }
+    return false;
+}
+
+enum { RUN = 1, CLOCK_GATE = 1u << 30, SOFT_RESET = 1u << 31, LCD_TIMEOUT = 100000 };
+static uint32_t command_buffer[16] __attribute__((aligned(64)));
+
+static bool lcd_command(unsigned byte, bool data)
+{
+    command_buffer[0] = byte;
+    MMIO(LCDIF) = (1u << 5) | (data ? 1u << 16 : 0);
+    MMIO(LCDIF + 0x40) = (uintptr_t)command_buffer;
+    MMIO(LCDIF + 0x50) = (uintptr_t)command_buffer;
+    lcd_present();
+    return wait_clear(LCDIF, RUN, LCD_TIMEOUT) && !(MMIO(LCDIF + 0x10) & (1u << 25));
+}
+
+static bool lcd_register(unsigned reg, const uint8_t *data, unsigned count)
+{
+    if (!lcd_command(reg, false)) return false;
+    for (unsigned i = 0; i < count; ++i)
+        if (!lcd_command(data[i], true)) return false;
+    return true;
+}
+
+bool lcd_init(uint16_t *framebuffer)
+{
+    const unsigned clock = CLOCKS + 0x120;
+    if (!wait_clear(clock, 1u << 29, LCD_TIMEOUT)) return false;
+    if (MMIO(clock) & SOFT_RESET) {
+        if (!(MMIO(clock) & 0x1fff)) return false;
+        MMIO(clock) = MMIO(clock) & ~SOFT_RESET;
+    }
+    if (!wait_clear(clock, SOFT_RESET | (1u << 29), LCD_TIMEOUT)) return false;
+
+    /* Stop the U-Boot command loop on APBH channel 13. */
+    if (!(MMIO(0x80004000) & (SOFT_RESET | CLOCK_GATE)))
+        SET(0x80004000) = 1u << 13;
+    CLEAR(LCDIF) = SOFT_RESET;
+    wait_us(2);
+    CLEAR(LCDIF) = CLOCK_GATE;
+    if (!wait_clear(LCDIF, SOFT_RESET | CLOCK_GATE, LCD_TIMEOUT)) return false;
+    SET(LCDIF) = SOFT_RESET;
+    uint32_t start = now_us();
+    while (!(MMIO(LCDIF) & CLOCK_GATE))
+        if (now_us() - start >= LCD_TIMEOUT) return false;
+    CLEAR(LCDIF) = SOFT_RESET;
+    wait_us(2);
+    CLEAR(LCDIF) = CLOCK_GATE;
+    if (!wait_clear(LCDIF, SOFT_RESET | CLOCK_GATE | RUN, LCD_TIMEOUT)) return false;
+
+    MMIO(LCDIF) = 0;
+    SET(LCDIF + 0x10) = 1u << 21;
+    CLEAR(LCDIF + 0x10) = 1u << 21;
+    MMIO(LCDIF + 0x10) = 3u << 16;
+    MMIO(LCDIF + 0x30) = 0x10001;
+    MMIO(LCDIF + 0x60) = 0x01010101;
+
+    const uint8_t format[] = {0x55}, orientation[] = {0x21};
+    const uint8_t columns[] = {0, 0, (LCD_W >> 8), LCD_W & 255};
+    const uint8_t rows[] = {0, 0, (LCD_H >> 8), LCD_H & 255};
+    if (!lcd_register(0x3a, format, sizeof format) ||
+        !lcd_register(0x36, orientation, sizeof orientation) ||
+        !lcd_command(0x29, false))
+        return false;
+    wait_us(20000);
+    if (!lcd_register(0x2a, columns, sizeof columns) ||
+        !lcd_register(0x2b, rows, sizeof rows) || !lcd_command(0x2c, false))
+        return false;
+
+    MMIO(LCDIF + 0x10) = 15u << 16;
+    MMIO(LCDIF) = 0x10020;
+    MMIO(LCDIF + 0x40) = (uintptr_t)framebuffer;
+    MMIO(LCDIF + 0x50) = (uintptr_t)framebuffer;
+    MMIO(LCDIF + 0x30) = (LCD_H << 16) | LCD_W;
+    return true;
+}
+
+bool lcd_ready(void)
+{
+    return !(MMIO(LCDIF) & RUN);
+}
+
+void lcd_present(void)
+{
+    publish_dma();
+    SET(LCDIF) = RUN;
+}
+
+void keys_init(void)
+{
+    /* Column 5 stays with the loader's SD configuration. */
+    CLEAR(GPIO_OE(4)) = 0x1ff;
+    CLEAR(PINCTRL + 0x640) = 0xdf;
+    CLEAR(GPIO_OE(2)) = 0x1f0000;
+    CLEAR(GPIO_OUT(2)) = 0x1f0000;
+    CLEAR(GPIO_OUT(4)) = 0x100;
+    SET(PIN_MUX(5)) = 0x3ff;
+    SET(PIN_MUX(8)) = 0x3ffff;
+    SET(GPIO_OE(2)) = 0x1f0000;
+    SET(GPIO_OE(4)) = 0x100;
+}
+
+unsigned keys_read(void)
+{
+    uint8_t rows[7] = {0};
+    static const uint8_t positions[] = {
+        [0] = 0x33, [1] = 0x42, [2] = 0x43, [3] = 0x41, [4] = 0x40,
+        [5] = 0x61, [6] = 0x62, [7] = 0x30, [8] = 0x66,
+    };
+    for (unsigned col = 0; col < 7; ++col) {
+        if (col == 5) continue;
+        const unsigned bank = col == 6 ? 4 : 2;
+        const uint32_t mask = col == 6 ? 0x100 : 1u << (16 + col);
+        /* Compare the row before and after driving the selected column high.
+           Float the other columns so simultaneous keys cannot short outputs. */
+        CLEAR(GPIO_OE(2)) = col == 6 ? 0x1f0000 : 0x1f0000 & ~mask;
+        if (col != 6) CLEAR(GPIO_OE(4)) = 0x100;
+        wait_us(32);
+        unsigned low = MMIO(GPIO_IN(4));
+        SET(GPIO_OUT(bank)) = mask;
+        wait_us(32);
+        rows[col] = MMIO(GPIO_IN(4)) & ~low;
+        CLEAR(GPIO_OUT(bank)) = mask;
+        SET(GPIO_OE(2)) = 0x1f0000;
+        SET(GPIO_OE(4)) = 0x100;
+    }
+    unsigned stuck = rows[0] & rows[1] & rows[2] & rows[3] & rows[4] & rows[6];
+    unsigned result = 0;
+    for (unsigned i = 0; i < sizeof positions; ++i) {
+        unsigned row = positions[i] & 15;
+        unsigned col = positions[i] >> 4;
+        if ((rows[col] & ~stuck) & (1u << (row + (row >= 5))))
+            result |= 1u << i;
+    }
+    return result;
+}
+
+enum { ADC_CHANNEL = 1u << 6, ADC_PLATES = 0xbf0000, DETECT = 1u << 23 };
+enum AdcPhase { DETECTING, SETTLE_X, SAMPLE_X, SETTLE_Y, SAMPLE_Y, RECHECK };
+static struct {
+    enum AdcPhase phase;
+    uint32_t since;
+    unsigned x, y;
+    bool initialized;
+    struct Touch touch;
+} pen;
+
+static void electrodes(uint32_t plates)
+{
+    CLEAR(LRADC) = ADC_PLATES;
+    SET(LRADC) = plates;
+}
+
+static void adc_sample(unsigned source)
+{
+    CLEAR(LRADC + 0x140) = 15u << 24;
+    SET(LRADC + 0x140) = source << 24;
+    MMIO(LRADC + 0xb0) = 0;
+    CLEAR(LRADC + 0x10) = ADC_CHANNEL;
+    SET(LRADC) = ADC_CHANNEL;
+}
+
+struct Touch touch_read(const struct Story *story, uint32_t time)
+{
+    if (!pen.initialized) {
+        CLEAR(LRADC) = SOFT_RESET | CLOCK_GATE | (1u << 22);
+        CLEAR(LRADC + 0x20) = 1u << 30;
+        electrodes(DETECT);
+        pen.since = time;
+        pen.initialized = true;
+        return pen.touch;
+    }
+
+    const uint32_t age = time - pen.since;
+    switch (pen.phase) {
+    case DETECTING:
+    case RECHECK:
+        if (age < 850) return pen.touch;
+        if (!(MMIO(LRADC + 0x40) & 1)) {
+            pen.touch.down = false;
+            pen.phase = DETECTING;
+        } else if (pen.phase == RECHECK) {
+            pen.touch = (struct Touch){portrait_touch(story, pen.x, pen.y), true};
+            pen.phase = DETECTING;
+        } else {
+            electrodes(0x050000);
+            pen.phase = SETTLE_X;
+        }
+        break;
+    case SETTLE_X:
+    case SETTLE_Y:
+        if (age < 1000) return pen.touch;
+        adc_sample(pen.phase == SETTLE_X ? 3 : 4);
+        ++pen.phase;
+        break;
+    case SAMPLE_X:
+    case SAMPLE_Y:
+        if (!(MMIO(LRADC + 0x10) & ADC_CHANNEL)) {
+            if (age < 12000) return pen.touch;
+            CLEAR(LRADC) = ADC_CHANNEL;
+            electrodes(DETECT);
+            pen.touch.down = false;
+            pen.phase = DETECTING;
+            break;
+        }
+        if (pen.phase == SAMPLE_X) {
+            pen.x = MMIO(LRADC + 0xb0) & 4095;
+            electrodes(0x280000);
+            pen.phase = SETTLE_Y;
+        } else {
+            pen.y = MMIO(LRADC + 0xb0) & 4095;
+            electrodes(DETECT);
+            pen.phase = RECHECK;
+        }
+        CLEAR(LRADC + 0x10) = ADC_CHANNEL;
+        break;
+    }
+    pen.since = time;
+    return pen.touch;
+}

@@ -1,0 +1,35 @@
+#pragma once
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+enum {
+    LCD_W = 854, LCD_H = 480, PORTRAIT_W = LCD_H, PORTRAIT_H = LCD_W,
+    BOOK_X = 14, BOOK_Y = 334, BOOK_W = 452, BOOK_H = 250,
+    PAD_X = 14, PAD_Y = 616, PAD_W = 452, PAD_H = 224,
+    STORY_PAGES = 7, STORY_LIMIT = 0x600000,
+};
+
+enum Key {
+    KEY_UP = 1, KEY_DOWN = 2, KEY_LEFT = 4, KEY_RIGHT = 8, KEY_RED = 16,
+    KEY_PREV = 32, KEY_NEXT = 64, KEY_RESET = 128, KEY_SOUND = 256,
+};
+
+struct Point { unsigned x, y; };
+struct Touch { struct Point pos; bool down; };
+enum Surface { SURFACE_NONE, SURFACE_BOOK, SURFACE_PAD };
+struct Pen { unsigned x, y; bool down; };
+struct Contact { enum Surface surface; bool down; };
+
+struct Story {
+    const uint8_t *rom;
+    size_t rom_size;
+    const uint16_t *pages[STORY_PAGES];
+    unsigned left, right, top, bottom;
+};
+
+bool story_open(struct Story *story, const void *data, size_t size);
+struct Point portrait_touch(const struct Story *story, unsigned rx, unsigned ry);
+size_t landscape_index(unsigned x, unsigned y);
+struct Pen story_pen(struct Contact *contact, struct Touch touch);
+unsigned page_move(unsigned page, unsigned presses);

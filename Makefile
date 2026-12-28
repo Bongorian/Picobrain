@@ -1,0 +1,85 @@
+.DELETE_ON_ERROR:
+.DEFAULT_GOAL := all
+
+CROSS_COMPILE ?= arm-none-eabi-
+ARM := $(CROSS_COMPILE)gcc
+PICO ?= .deps/picodrive
+BRAIN_BOOT ?= ../binar-y/vendor/boot.zip
+EMULATE_BOOT ?= $(wildcard $(BRAIN_BOOT))
+ARCH := -mcpu=arm926ej-s -marm -mfloat-abi=soft
+CFLAGS_ARM := $(ARCH) -O3 -g -std=gnu11 -ffreestanding -fno-common -ffunction-sections -fdata-sections -fno-strict-aliasing
+CORE_FLAGS := -DNO_SMS -DNO_32X -DEMU_C68K -DNDEBUG
+INCLUDES := -I src -isystem $(PICO) $(if $(NEWLIB_INCLUDE),-isystem $(NEWLIB_INCLUDE))
+WARNING := -Wall -Wextra -Werror
+
+CORE := pico/pico.c pico/sek.c pico/z80if.c pico/memory.c pico/videoport.c pico/draw.c \
+        pico/draw2.c pico/mode4.c pico/misc.c pico/eeprom.c pico/pico/pico.c \
+        pico/pico/memory.c pico/pico/xpcm.c pico/sound/sound.c pico/sound/mix.c \
+        pico/sound/resampler.c pico/sound/sn76496.c pico/sound/ym2612.c \
+        pico/sound/ym2413.c
+CORE_ASM := pico/m68kif_cyclone.s cpu/cyclone/tools/idle.s
+CORE_OBJECTS := $(addprefix build/core/,$(CORE:.c=.o) $(CORE_ASM:.s=.o)) build/core/Cyclone.o
+PORT_OBJECTS := $(patsubst src/%.c,build/%.o,$(wildcard src/*.c)) build/start.o
+
+.PHONY: all deps check emulate sd clean
+all: build/brain.zImage
+deps:
+	sh tools/fetch-core.sh "$(PICO)"
+
+build/core/%.o: $(PICO)/%.c Makefile src/core_trim.h
+	@mkdir -p $(@D)
+	$(ARM) $(CFLAGS_ARM) $(CORE_FLAGS) $(INCLUDES) -include src/core_trim.h -MMD -MP -c $< -o $@
+
+build/core/%.o: $(PICO)/%.s
+	@mkdir -p $(@D)
+	$(ARM) $(ARCH) -c $< -o $@
+
+build/core/Cyclone.o: $(PICO)/cpu/cyclone/Cyclone.s
+	@mkdir -p $(@D)
+	$(ARM) $(ARCH) -c $< -o $@
+
+$(PICO)/cpu/cyclone/Cyclone.s: $(wildcard $(PICO)/cpu/cyclone/*.cpp $(PICO)/cpu/cyclone/*.h) $(PICO)/cpu/cyclone_config_armv4.h
+	$(MAKE) -C $(PICO)/cpu/cyclone CONFIG_FILE=../cyclone_config_armv4.h HAVE_ARMv4_ARM9=1 HAVE_ARMv5=1 HAVE_ARMv6=0 HAVE_ARMv6T2=0
+
+build/%.o: src/%.c
+	@mkdir -p $(@D)
+	$(ARM) $(CFLAGS_ARM) $(CORE_FLAGS) $(INCLUDES) $(WARNING) -MMD -MP -c $< -o $@
+
+build/start.o: src/start.S
+	@mkdir -p $(@D)
+	$(ARM) $(ARCH) -c $< -o $@
+
+build/brain.elf: $(PORT_OBJECTS) $(CORE_OBJECTS) src/link.ld
+	$(ARM) $(ARCH) -nostdlib -T src/link.ld -Wl,--gc-sections,-Map,build/brain.map -o $@ \
+	  $(PORT_OBJECTS) $(CORE_OBJECTS) $(if $(NEWLIB_LIB),-L $(NEWLIB_LIB)) -Wl,--start-group -lm -lc -lgcc -lnosys -Wl,--end-group
+	$(CROSS_COMPILE)size $@
+
+build/brain.zImage: build/brain.elf
+	$(CROSS_COMPILE)objcopy -O binary $< $@
+
+sd: build/brain.zImage build/DEMO.BIN build/PICO-SRC.ZIP
+	python3 tools/card.py "$(BRAIN_BOOT)" build/Picobrain-SD.img
+
+build/PICO-SRC.ZIP: Makefile README.md LICENSE NOTICE uEnv.txt $(wildcard docs/*.png src/* tools/*.* tests/*.*)
+	@mkdir -p $(@D)
+	python3 tools/source.py "$(PICO)" $@
+
+build/DEMO.BIN: tools/demo.py tools/pack.py
+	@mkdir -p $(@D)
+	python3 tools/demo.py $@
+
+check: build/test
+	build/test
+	python3 tests/pack.py
+
+emulate: build/brain.zImage build/DEMO.BIN
+	python3 tests/arm.py "$(CROSS_COMPILE)nm" $(if $(EMULATE_BOOT),"$(EMULATE_BOOT)")
+
+build/test: src/story.c src/view.c tests/story.c src/story.h src/view.h
+	@mkdir -p $(@D)
+	$(CC) -std=c11 -O2 $(WARNING) -Isrc src/story.c src/view.c tests/story.c -o $@
+
+clean:
+	rm -rf build
+
+-include $(PORT_OBJECTS:.o=.d) $(CORE_OBJECTS:.o=.d)
