@@ -1,6 +1,7 @@
 #include "menu.h"
 
 enum { SETTINGS_VERSION = 3 };
+enum AudioRow { AUDIO_OUTPUT_ROW, AUDIO_VOLUME_ROW, AUDIO_TEST_ROW, AUDIO_ROWS };
 enum { V1_SETTINGS_SIZE = offsetof(struct Settings, route),
        V2_SETTINGS_SIZE = offsetof(struct Settings, level) };
 _Static_assert(V1_SETTINGS_SIZE == 12 && V2_SETTINGS_SIZE == 26, "legacy settings records");
@@ -100,7 +101,7 @@ unsigned menu_count(const struct Menu *menu)
     case MENU_SAVE: case MENU_LOAD: return STATE_SLOTS;
     case MENU_RESET: return 2;
     case MENU_TOUCH: return 0;
-    case MENU_AUDIO: return 2;
+    case MENU_AUDIO: return AUDIO_ROWS;
     }
     return 0;
 }
@@ -124,7 +125,10 @@ const char *menu_label(const struct Menu *menu, unsigned row)
     case MENU_KEYS: return key_items[row];
     case MENU_SAVE: case MENU_LOAD: return slots[row];
     case MENU_RESET: return row ? "RESET CARTRIDGE" : "CANCEL";
-    case MENU_AUDIO: return row ? "VOLUME" : "OUTPUT";
+    case MENU_AUDIO: {
+        static const char *const items[] = {"OUTPUT", "VOLUME", "TEST TONE"};
+        return items[row];
+    }
     case MENU_TOUCH: break;
     }
     return "";
@@ -134,7 +138,8 @@ const char *menu_value(const struct Menu *menu, unsigned row)
 {
     if (menu->screen == MENU_AUDIO) {
         unsigned route = menu->settings.route;
-        if (!row) return route == AUDIO_HEADPHONES ? "HEADPHONES" : "SPEAKER";
+        if (row == AUDIO_OUTPUT_ROW) return route == AUDIO_HEADPHONES ? "HEADPHONES" : "SPEAKER";
+        if (row == AUDIO_TEST_ROW) return NULL;
         unsigned level = menu->settings.level[route], max = max_level[route];
         static char value[8];
         value[0] = '0' + level/10;
@@ -252,7 +257,7 @@ enum MenuAction menu_input(struct Menu *menu, KeyMask presses, struct Touch touc
             menu->selected = menu->first+MENU_ROWS;
     }
     menu->first = menu->selected / MENU_ROWS * MENU_ROWS;
-    if (menu->screen == MENU_AUDIO && menu->selected == 1) {
+    if (menu->screen == MENU_AUDIO && menu->selected == AUDIO_VOLUME_ROW) {
         const unsigned route = menu->settings.route;
         uint8_t *level = &menu->settings.level[route];
         bool down = (presses & KEY_LEFT) || (tap && choose && touch.pos.x < PORTRAIT_W/2);
@@ -304,6 +309,7 @@ enum MenuAction menu_input(struct Menu *menu, KeyMask presses, struct Touch touc
         if (storage_ready()) return MENU_LOAD_SLOT;
         break;
     case MENU_AUDIO:
+        if (row == AUDIO_TEST_ROW) return MENU_TEST_TONE;
         menu->settings.route = (menu->settings.route+1) % AUDIO_ROUTES;
         settings_changed(menu);
         break;

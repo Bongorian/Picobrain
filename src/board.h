@@ -37,6 +37,7 @@ void keys_init(void);
 KeyMask keys_read(void);
 struct Touch touch_read(uint32_t now);
 bool audio_start(enum AudioRoute route, unsigned level);
+const char *audio_test(enum AudioRoute route, unsigned level);
 bool audio_active(void);
 void audio_stop(void);
 void audio_service(void);

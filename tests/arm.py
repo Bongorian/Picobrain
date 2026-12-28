@@ -139,7 +139,7 @@ def run(nm, boot=None, mode="demo", model=5, force_full=False, lcd_fault=False,
         n = len(frames)
         key_x = 4 <= n < 8 or 19 <= n < 22
         red = 9 <= n < 19
-        touch = (125, 440) if 8 <= n < 12 else (140, 746) if 12 <= n < 15 or n >= 16 else None
+        touch = (125, 440) if 8 <= n < 12 else (140, 746) if n >= 16 else None
         return key_x, red, touch
 
     def read(_cpu, _kind, address, _size, _value, _data):

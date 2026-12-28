@@ -302,7 +302,34 @@ void view_video_scaled(uint16_t *out, unsigned stride, const struct Video *v,
 
 void view_video_native(uint16_t *out, const struct Video *v)
 {
-    video_map(out, v->h, v, DISPLAY_NATIVE, true);
+    if ((v->x | v->h) & 1u || (v->w & 3u) || ((uintptr_t)out & 3u)) {
+        video_map(out, v->h, v, DISPLAY_NATIVE, true);
+        return;
+    }
+
+    /* Native pixels are consecutive. Transpose two rows of four pixels
+       using aligned words and start at the right of the source for rotation. */
+    for (unsigned x = 0; x < v->w; x += 4, out += 4*v->h) {
+        const unsigned col = v->x+v->w-4-x;
+        uint32_t *a = __builtin_assume_aligned(out, 4);
+        uint32_t *b = __builtin_assume_aligned(out + v->h, 4);
+        uint32_t *c = __builtin_assume_aligned(out + 2*v->h, 4);
+        uint32_t *d = __builtin_assume_aligned(out + 3*v->h, 4);
+        const uint16_t (*row)[VIDEO_W] = &v->pixels[v->y];
+        for (unsigned pairs = v->h/2; pairs; --pairs, row += 2) {
+            uint32_t top[2], bottom[2];
+            __builtin_memcpy(&top, __builtin_assume_aligned(&row[0][col], 4), sizeof top);
+            __builtin_memcpy(&bottom, __builtin_assume_aligned(&row[1][col], 4), sizeof bottom);
+            const uint32_t pa = (top[1] >> 16) | (bottom[1] & 0xffff0000u);
+            const uint32_t pb = (top[1] & 0xffffu) | (bottom[1] << 16);
+            const uint32_t pc = (top[0] >> 16) | (bottom[0] & 0xffff0000u);
+            const uint32_t pd = (top[0] & 0xffffu) | (bottom[0] << 16);
+            __builtin_memcpy(a++, &pa, sizeof pa);
+            __builtin_memcpy(b++, &pb, sizeof pb);
+            __builtin_memcpy(c++, &pc, sizeof pc);
+            __builtin_memcpy(d++, &pd, sizeof pd);
+        }
+    }
 }
 
 void view_video(uint16_t *out, unsigned stride, const struct Video *v)

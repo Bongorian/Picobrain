@@ -14,6 +14,7 @@ static unsigned head, tail, dma_slot, dma_feeds;
 static bool dma_on, codec_on, route_saved;
 static uint8_t saved_route[4];
 static bool feed_dma(void);
+static const char *audio_failure;
 
 /* BU26154 gain codes measured by the board reference. The final two
    speaker steps raise the analog level with the DAC below its reserved code. */
@@ -298,11 +299,13 @@ static bool stop_codec(void)
 bool audio_start(enum AudioRoute route, unsigned level)
 {
     if (dma_on) return true;
+    audio_failure = "INVALID AUDIO SETTING";
     if (route != AUDIO_SPEAKER && route != AUDIO_HEADPHONES) return false;
     const bool speaker = route == AUDIO_SPEAKER;
     if (level > (speaker ? SPEAKER_MAX : HEADPHONES_MAX)) return false;
     const int gain = speaker ? speaker_gain[level] : level == HEADPHONES_MAX ? 0xfe : 0x6f + 6*level;
     const int analog = speaker && level > 16 ? 7 + (level-16) : 7;
+    audio_failure = "CODEC STOP FAILED";
     if (codec_on) {
         audio_stop();
         if (codec_on) return false;
@@ -311,12 +314,14 @@ bool audio_start(enum AudioRoute route, unsigned level)
     CLEAR(GPIO_OUT(3)) = SCL | SDA;
     SET(PIN_MUX(7)) = 0xf0000;
     wait_us(20);
+    audio_failure = "CODEC NOT RESPONDING";
     if ((MMIO(GPIO_IN(3)) & (SCL | SDA)) != (SCL | SDA) || codec_read(0x1c) != 0) return false;
     int format = codec_read(0x60);
     if (format != 0x80 && format != 0xc0) return false;
     codec_on = true;
 
     /* Ensure both amplifiers are off and the output is muted before routing. */
+    audio_failure = "CODEC SETUP FAILED";
     int amp = codec_read(0x26), power = codec_read(0x20);
     if (amp < 0 || power < 0 || !codec_write(0x68, 0x10) ||
         !codec_write(0x26, amp & ~2) || !codec_write(0x20, power & 0x3f))
@@ -327,8 +332,11 @@ bool audio_start(enum AudioRoute route, unsigned level)
     for (unsigned i = 0; i < sizeof configure / sizeof configure[0]; ++i)
         if (!codec_write(configure[i][0], configure[i][1])) goto failure;
     if (!select_dac_route() || !codec_write(0x26, route == AUDIO_SPEAKER ? 0x15 : 4) ||
-        !codec_write(0x3e, gain) || !dma_start())
+        !codec_write(0x3e, gain))
         goto failure;
+    audio_failure = "DMA START FAILED";
+    if (!dma_start()) goto failure;
+    audio_failure = "AUDIO SETUP FAILED";
 
     static const uint8_t dsp[][2] = {
         {0x12,0},{0x0c,1},{0,7},{0x0e,6},{0x60,0x80},{0x62,0x80},
@@ -353,6 +361,7 @@ bool audio_start(enum AudioRoute route, unsigned level)
         goto failure;
     int mute = codec_read(0x68);
     if (mute < 0 || (mute & 0x10) || !feed_dma()) goto failure;
+    audio_failure = NULL;
     return true;
 failure:
     audio_stop();
@@ -364,4 +373,39 @@ void audio_stop(void)
     if (codec_on && (stop_codec() || stop_codec())) codec_on = false;
     dma_stop();
     CLEAR(GPIO_OE(3)) = SCL | SDA;
+}
+
+const char *audio_test(enum AudioRoute route, unsigned level)
+{
+    enum { TONE_BLOCKS = 80, TONE_CYCLE = AUDIO_RATE / 441 };
+    if (!level) return "TURN UP VOLUME TO TEST";
+    if (dma_on) audio_stop();
+    if (!audio_start(route, level)) return audio_failure;
+
+    /* Play a 441 Hz triangle with short fades through the same PCM ring
+       and output chain used for cartridges, with the game paused. */
+    const uint32_t start = now_us();
+    const unsigned initial = dma_feeds;
+    unsigned remaining = TONE_BLOCKS, phase = 0;
+    bool complete = false;
+    do {
+        if (remaining && ((tail-head-1) & (PCM_CAP-1)) >= BLOCK) {
+            for (unsigned i = 0; i < BLOCK; ++i) {
+                int triangle = (int)(phase < TONE_CYCLE/2 ? phase : TONE_CYCLE-phase) - TONE_CYCLE/4;
+                unsigned fade = remaining == TONE_BLOCKS ? i :
+                                remaining == 1 ? BLOCK-1-i : BLOCK;
+                pcm_ring[head] = triangle * 320 * (int)fade / BLOCK;
+                head = (head+1) % PCM_CAP;
+                if (++phase == TONE_CYCLE) phase = 0;
+            }
+            --remaining;
+        }
+        if (!feed_dma()) break;
+        /* Count the trailing silence as well, so the DMA has retired the
+           last tone block before the codec is muted again. */
+        complete = dma_feeds - initial >= TONE_BLOCKS + DMA_DEPTH;
+    } while (!complete && now_us() - start < 1500000);
+    audio_stop();
+    if (codec_on || dma_queued()) return "AUDIO STOP FAILED";
+    return complete ? "TONE PLAYBACK COMPLETE" : "AUDIO STREAM STOPPED";
 }

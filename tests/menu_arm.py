@@ -91,6 +91,7 @@ class MenuTrial:
         self.loads, self.resets, self.writes, self.restores = 0, 0, 0, []
         self.frames = 0
         self.audio_lengths = set()
+        self.tone_tests = []
         self.shared_key_seen = False
         self.saved = None
         self.restore_result = None
@@ -115,6 +116,7 @@ class MenuTrial:
         self.hook("emulator_reset", self.reset)
         self.hook("emulator_save", self.save_state)
         self.hook("emulator_restore", self.load_state)
+        self.hook("audio_test", self.test_tone)
 
     def hook(self, name, callback):
         address = self.addresses[name]
@@ -218,6 +220,9 @@ class MenuTrial:
     def reset(self, *_):
         self.resets += 1
 
+    def test_tone(self, cpu, *_):
+        self.tone_tests.append((cpu.reg_read(UC_ARM_REG_R0), cpu.reg_read(UC_ARM_REG_R1), self.writes))
+
     def lcd(self, panel, region):
         if region == TV_WINDOW or self.page is not None:
             self.tv = panel
@@ -310,14 +315,15 @@ def main(nm, boot):
         None, *keys("C"), page(1),
         *keys("B" + "D"*7 + "E"),
         (56, 128), None, (423, 128), None, (56, 736), None,
-        *keys("D"*8 + "EEDRBB"), *keys("C"), page(2),
+        *keys("D"*8 + "EEDRDEBB"), *keys("C"), page(2),
     ])
     run(nm, boot, scenario=calibration)
     settings = calibrated_card[SAVE+4]
     assert settings[0] == 3 and settings[9] == 14
     assert settings[12] == 1 and settings[13] == 1, settings[:14]
     assert settings[26:28] == bytes([8, 9]), settings[26:28]
-    print("ARM926 menu, pen, ROM fallback, remapping, calibration, audio settings and SD persistence: OK")
+    assert calibration.tone_tests == [(1, 9, calibration.writes)], calibration.tone_tests
+    print("ARM926 menu, pen, ROM fallback, remapping, calibration, audio test and SD persistence: OK")
 
 
 if __name__ == "__main__":
