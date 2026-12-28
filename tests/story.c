@@ -5,6 +5,7 @@
 
 static uint16_t fb[LCD_W * LCD_H];
 static uint16_t input[BOOK_W * BOOK_H];
+static uint16_t packed[TV_W * TV_H];
 static struct Video source;
 
 static uint16_t pixel(unsigned x, unsigned y)
@@ -104,5 +105,25 @@ int main(void)
     view_video(tv, LCD_W, &source);
     assert(pixel(TV_X+TV_W-1, TV_Y) == 0x3333);
     assert(pixel(BOOK_X, BOOK_Y) == 0x1234);
+
+    for (unsigned y = 0; y < VIDEO_H; ++y)
+        for (unsigned x = 0; x < VIDEO_W; ++x)
+            source.pixels[y][x] = VIDEO_W*y+x;
+    view_video_scaled(packed, TV_H, &source, DISPLAY_FIT);
+    for (unsigned x = 0; x < TV_W; ++x)
+        for (unsigned y = 0; y < TV_H; ++y)
+            assert(packed[x*TV_H+y] == source.pixels[source.y + y*source.h/TV_H]
+                         [source.x + (TV_W-1-x)*source.w/TV_W]);
+    source.h = 222; /* The native image starts on a halfword in the full frame. */
+    view_video_native(packed, &source);
+    view_video_scaled(tv, LCD_W, &source, DISPLAY_NATIVE);
+    struct Rect native = view_native_area(&source);
+    for (unsigned x = 0; x < native.w; ++x)
+        for (unsigned y = 0; y < native.h; ++y) {
+            uint16_t expected = source.pixels[source.y+y][source.x+x];
+            assert(packed[(native.w-1-x)*native.h+y] == expected);
+            assert(pixel(native.x+x, native.y+y) == expected);
+        }
+    assert(pixel(TV_X, TV_Y) == 0x0945);
     puts("Story pack, rotated video, pen surfaces and page keys: OK");
 }

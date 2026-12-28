@@ -8,6 +8,7 @@ struct Settings {
     uint8_t version, display, refresh, binding[GAME_KEYS];
     uint8_t route, calibrated;
     struct Calibration calibration;
+    uint8_t level[AUDIO_ROUTES];
 };
 
 enum MenuScreen { MENU_HOME, MENU_ROMS, MENU_DISPLAY, MENU_KEYS, MENU_SAVE, MENU_LOAD, MENU_RESET, MENU_TOUCH, MENU_AUDIO };

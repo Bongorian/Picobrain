@@ -254,7 +254,7 @@ def main(nm, boot):
     pack = Path("build/DEMO.BIN").read_bytes()
     disk = sd_disk(pack)
     first = MenuTrial(disk, [
-        None, (315, 323), None,
+        None, (315, 323), None, *keys("B"),
         lambda trial: picture(Path("build/Picobrain-menu.png"), trial.tv),
         (140, 235), None, "E", None,
         *keys("BDDEEBB"), native,  # Only the native game area is transferred.
@@ -310,12 +310,13 @@ def main(nm, boot):
         None, *keys("C"), page(1),
         *keys("B" + "D"*7 + "E"),
         (56, 128), None, (423, 128), None, (56, 736), None,
-        *keys("D"*8 + "EEBB"), *keys("C"), page(2),
+        *keys("D"*8 + "EEDRBB"), *keys("C"), page(2),
     ])
     run(nm, boot, scenario=calibration)
-    settings = calibrated_card[SAVE+2]
-    assert settings[0] == 2 and settings[9] == 14
+    settings = calibrated_card[SAVE+4]
+    assert settings[0] == 3 and settings[9] == 14
     assert settings[12] == 1 and settings[13] == 1, settings[:14]
+    assert settings[26:28] == bytes([8, 9]), settings[26:28]
     print("ARM926 menu, pen, ROM fallback, remapping, calibration, audio settings and SD persistence: OK")
 
 

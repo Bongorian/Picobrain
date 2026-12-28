@@ -36,7 +36,7 @@ bool lcd_present_packed(const uint16_t *pixels, struct Rect region);
 void keys_init(void);
 KeyMask keys_read(void);
 struct Touch touch_read(uint32_t now);
-bool audio_start(enum AudioRoute route);
+bool audio_start(enum AudioRoute route, unsigned level);
 bool audio_active(void);
 void audio_stop(void);
 void audio_service(void);

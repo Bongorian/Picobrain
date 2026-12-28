@@ -8,37 +8,35 @@ static uint16_t framebuffer[LCD_W * LCD_H] __attribute__((aligned(64)));
 static struct Story story;
 static struct Contact contact;
 static struct Cursor cursor;
-static bool video_painted, menu_visible, lcd_fallback;
+static bool video_painted, tv_composed, menu_visible, lcd_fallback;
 static struct Menu menu;
 static bool rom_identified;
 static uint32_t rom_crc;
 static char rom_name[sizeof ((struct RomEntry *)0)->name];
 
-static bool inside(struct Rect r, struct Point point)
-{
-    return point.x >= r.x && point.x < r.x+r.w &&
-           point.y >= r.y && point.y < r.y+r.h;
-}
-
 static struct {
     struct Touch touch;
     KeyMask physical, previous_raw, presses;
     uint32_t next_scan;
-    bool red_tap;
+    bool remap_touch;
 } input;
 
 static void poll_input(uint32_t now)
 {
     struct Touch touch = touch_read(now);
     if (touch.down) {
-        const bool default_story = !story.left && !story.bottom &&
-                                   story.right == 4095 && story.top == 4095;
-        touch.pos = default_story && menu.settings.calibrated
-            ? calibrated_touch(&menu.settings.calibration, touch.raw_x, touch.raw_y)
-            : portrait_touch(&story, touch.raw_x, touch.raw_y);
+        if (input.remap_touch || !input.touch.down ||
+            touch.raw_x != input.touch.raw_x || touch.raw_y != input.touch.raw_y) {
+            const bool default_story = !story.left && !story.bottom &&
+                                       story.right == 4095 && story.top == 4095;
+            touch.pos = default_story && menu.settings.calibrated
+                ? calibrated_touch(&menu.settings.calibration, touch.raw_x, touch.raw_y)
+                : portrait_touch(&story, touch.raw_x, touch.raw_y);
+        } else {
+            touch.pos = input.touch.pos;
+        }
     }
-    if (touch.down && !input.touch.down && inside(view_red_button, touch.pos))
-        input.red_tap = true;
+    input.remap_touch = false;
     input.touch = touch;
     if ((int32_t)(now - input.next_scan) < 0) return;
     KeyMask raw = keys_read();
@@ -88,12 +86,13 @@ static void paint_tv_in_frame(void)
 {
     view_video_scaled(framebuffer + landscape_index(TV_X+TV_W-1, TV_Y), LCD_W,
                       &video, menu.settings.display);
+    tv_composed = true;
 }
 
 static bool recover_lcd(bool *full_refresh)
 {
     *full_refresh = lcd_fallback = true;
-    if (video_painted && !menu_visible) paint_tv_in_frame();
+    if (video_painted && !menu_visible && !tv_composed) paint_tv_in_frame();
     return lcd_init() && lcd_present(framebuffer, view_screen);
 }
 
@@ -138,7 +137,7 @@ void brain_main(unsigned zero, unsigned mach, uintptr_t dt)
 
     unsigned page = 0, shown_page = 0, carry = 0, latched_buttons = 0;
     bool shown_audio = false, pending_frame = false, resume_sound = false;
-    bool suppress_keys = false, suppress_touch = false, touch_was_down = false;
+    bool suppress_keys = false, suppress_touch = false;
     enum Surface shown_surface = SURFACE_NONE;
     struct Point shown_point = {0};
     struct Rect deferred_ui = {0}, last_native = {0};
@@ -155,14 +154,10 @@ void brain_main(unsigned zero, unsigned mach, uintptr_t dt)
         struct Touch touch = input.touch;
         KeyMask presses = input.presses;
         input.presses = 0;
-        bool red_tap = input.red_tap;
-        input.red_tap = false;
         if (suppress_keys && !input.physical) suppress_keys = false;
         if (suppress_touch && !touch.down) suppress_touch = false;
 
-        bool tap_menu = touch.down && !touch_was_down && inside(view_menu_button, touch.pos);
-        touch_was_down = touch.down;
-        if (!menu_visible && ((presses & KEY_MENU) || tap_menu)) {
+        if (!menu_visible && (presses & KEY_MENU)) {
             resume_sound = audible;
             if (audible) audio_stop();
             menu_visible = true;
@@ -219,10 +214,11 @@ void brain_main(unsigned zero, unsigned mach, uintptr_t dt)
             }
             if (action == MENU_RESUME) {
                 menu_visible = false;
+                input.remap_touch = true;
                 suppress_keys = input.physical != 0;
                 latched_buttons = 0;
                 suppress_touch = touch.down;
-                if (resume_sound) audio_start(menu.settings.route);
+                if (resume_sound) audio_start(menu.settings.route, menu.settings.level[menu.settings.route]);
                 shown_audio = audio_active();
                 launch.full_refresh = forced_full || lcd_fallback || menu.settings.refresh == REFRESH_FULL;
                 fps = running ? emulator_fps() : 60;
@@ -238,6 +234,7 @@ void brain_main(unsigned zero, unsigned mach, uintptr_t dt)
                 view_book(framebuffer, story.pages[page], page);
                 view_pad(framebuffer);
                 view_audio(framebuffer, shown_audio);
+                tv_composed = false;
                 if (video_painted) paint_tv_in_frame();
                 if (!present(view_screen, &launch.full_refresh)) return;
                 next_frame = next_video = next_ui = now_us();
@@ -253,7 +250,6 @@ void brain_main(unsigned zero, unsigned mach, uintptr_t dt)
         unsigned actions = suppress_keys || !presses ? 0 : game_keys(&menu.settings, presses);
         /* A tap can start and end while the 68000 is still in one frame. */
         latched_buttons |= actions & (KEY_UP | KEY_DOWN | KEY_LEFT | KEY_RIGHT | KEY_RED);
-        if (red_tap && !suppress_touch) latched_buttons |= KEY_RED;
         page = page_move(page, actions);
         if (running && (actions & KEY_RESET)) {
             emulator_reset();
@@ -261,7 +257,7 @@ void brain_main(unsigned zero, unsigned mach, uintptr_t dt)
         }
         if (running && (actions & KEY_SOUND)) {
             if (audible) audio_stop();
-            else audio_start(menu.settings.route);
+            else audio_start(menu.settings.route, menu.settings.level[menu.settings.route]);
             audible = audio_active();
             next_frame = now = now_us();
         }
@@ -278,6 +274,7 @@ void brain_main(unsigned zero, unsigned mach, uintptr_t dt)
             if (suppress_touch) touch.down = false;
             pen = story_pen(&contact, touch);
             pending_frame |= draw;
+            if (draw) tv_composed = false;
             next_frame += frame_us;
             carry += 1000000 % fps;
             if (carry >= fps) { ++next_frame; carry -= fps; }
@@ -321,7 +318,7 @@ void brain_main(unsigned zero, unsigned mach, uintptr_t dt)
         /* Keep cursor erasure and painting in a single panel update. A
            pen move can otherwise leave a band on the SH5 LCD. */
         if (ui_due && moved) {
-            if (pending_frame || video_painted) paint_tv_in_frame();
+            if ((pending_frame || video_painted) && !tv_composed) paint_tv_in_frame();
             if (pending_frame) {
                 video_painted = true;
                 next_video = now + frame_us;

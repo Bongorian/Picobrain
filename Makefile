@@ -17,7 +17,8 @@ CORE := pico/pico.c pico/sek.c pico/z80if.c pico/memory.c pico/videoport.c pico/
         pico/draw2.c pico/mode4.c pico/misc.c pico/eeprom.c pico/pico/pico.c \
         pico/pico/memory.c pico/pico/xpcm.c pico/sound/sn76496.c pico/sound/ym2612.c
 CORE_ASM := pico/m68kif_cyclone.s cpu/cyclone/tools/idle.s
-CORE_OBJECTS := $(addprefix build/core/,$(CORE:.c=.o) $(CORE_ASM:.s=.o)) build/core/Cyclone.o
+CORE_RENDER := pico/draw_arm.S pico/draw2_arm.S
+CORE_OBJECTS := $(addprefix build/core/,$(CORE:.c=.o) $(CORE_ASM:.s=.o) $(CORE_RENDER:.S=.o)) build/core/Cyclone.o
 PORT_OBJECTS := $(patsubst src/%.c,build/%.o,$(wildcard src/*.c)) build/start.o build/boot-mark.o
 
 .PHONY: all deps check emulate sd clean
@@ -28,6 +29,17 @@ deps:
 build/core/%.o: $(PICO)/%.c Makefile src/core_trim.h
 	@mkdir -p $(@D)
 	$(ARM) $(CORE_CFLAGS) -c $< -o $@
+
+build/core/pico/draw.o build/core/pico/draw2.o: CORE_CFLAGS += -D_ASM_DRAW_C
+
+build/core/pico_int_offs.h: tools/render-offsets.c Makefile
+	@mkdir -p $(@D)
+	$(ARM) $(CORE_CFLAGS) -S $< -o $@.s -MF build/core/render-offsets.d -MT $@
+	sed -n 's/^[[:space:]]*\(#define OFS_.*\)/\1/p' $@.s > $@
+
+build/core/pico/%_arm.o: $(PICO)/pico/%_arm.S build/core/pico_int_offs.h
+	@mkdir -p $(@D)
+	$(ARM) $(ARCH) -Ibuild/core -c $< -o $@
 
 build/core/%.o: $(PICO)/%.s
 	@mkdir -p $(@D)
@@ -86,4 +98,4 @@ build/test: src/story.c src/view.c src/boot-mark.S tests/story.c src/story.h src
 clean:
 	rm -rf build
 
--include $(PORT_OBJECTS:.o=.d) $(CORE_OBJECTS:.o=.d)
+-include $(PORT_OBJECTS:.o=.d) $(CORE_OBJECTS:.o=.d) build/core/render-offsets.d

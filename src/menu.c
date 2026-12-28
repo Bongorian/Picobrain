@@ -1,8 +1,10 @@
 #include "menu.h"
 
-enum { SETTINGS_VERSION = 2 };
-enum { OLD_SETTINGS_SIZE = offsetof(struct Settings, route) };
-_Static_assert(OLD_SETTINGS_SIZE == 12, "legacy settings record");
+enum { SETTINGS_VERSION = 3 };
+enum { V1_SETTINGS_SIZE = offsetof(struct Settings, route),
+       V2_SETTINGS_SIZE = offsetof(struct Settings, level) };
+_Static_assert(V1_SETTINGS_SIZE == 12 && V2_SETTINGS_SIZE == 26, "legacy settings records");
+static const uint8_t max_level[AUDIO_ROUTES] = {SPEAKER_MAX, HEADPHONES_MAX};
 static const char *const physical_names[PHYSICAL_KEYS] = {
     "UP", "DOWN", "LEFT", "RIGHT", "ENTER", "Z", "X", "BACKSPACE", "ONSEI", "BACK",
     "F", "J", "G", "D", "C", "U", "Y", "O",
@@ -21,7 +23,8 @@ static const char *const scales[] = {"4 / 3", "1 / 1", "ZOOM"};
 
 static void defaults(struct Settings *settings)
 {
-    *settings = (struct Settings){.version = SETTINGS_VERSION};
+    *settings = (struct Settings){.version = SETTINGS_VERSION,
+                                  .level = {AUDIO_DEFAULT_LEVEL, AUDIO_DEFAULT_LEVEL}};
     for (unsigned i = 0; i < GAME_KEYS; ++i) settings->binding[i] = i;
 }
 
@@ -29,6 +32,8 @@ static bool valid(const struct Settings *settings)
 {
     if (settings->version != SETTINGS_VERSION || settings->display >= DISPLAY_MODES ||
         settings->refresh >= REFRESH_MODES || settings->route >= AUDIO_ROUTES ||
+        settings->level[AUDIO_SPEAKER] > SPEAKER_MAX ||
+        settings->level[AUDIO_HEADPHONES] > HEADPHONES_MAX ||
         settings->calibrated > 1 || (settings->calibrated && !calibration_valid(&settings->calibration)))
         return false;
     KeyMask used = KEY_MENU;
@@ -44,16 +49,20 @@ void menu_init(struct Menu *menu)
 {
     menu->card_readable = storage_mount();
     defaults(&menu->settings);
-    struct Settings saved = {0};
+    struct Settings saved;
+    defaults(&saved);
     if (storage_load(0, 0, 0, &saved, sizeof saved) && valid(&saved)) {
         menu->settings = saved;
-    } else {
-        defaults(&saved);
-        if (storage_load(0, 0, 0, &saved, OLD_SETTINGS_SIZE) && saved.version == 1) {
-            saved.version = SETTINGS_VERSION;
-            if (valid(&saved)) menu->settings = saved;
-        }
+        return;
     }
+    defaults(&saved);
+    bool found = storage_load(0, 0, 0, &saved, V2_SETTINGS_SIZE) && saved.version == 2;
+    if (!found) {
+        defaults(&saved);
+        found = storage_load(0, 0, 0, &saved, V1_SETTINGS_SIZE) && saved.version == 1;
+    }
+    saved.version = SETTINGS_VERSION;
+    if (found && valid(&saved)) menu->settings = saved;
 }
 
 static void settings_changed(struct Menu *menu)
@@ -91,7 +100,7 @@ unsigned menu_count(const struct Menu *menu)
     case MENU_SAVE: case MENU_LOAD: return STATE_SLOTS;
     case MENU_RESET: return 2;
     case MENU_TOUCH: return 0;
-    case MENU_AUDIO: return 1;
+    case MENU_AUDIO: return 2;
     }
     return 0;
 }
@@ -115,7 +124,7 @@ const char *menu_label(const struct Menu *menu, unsigned row)
     case MENU_KEYS: return key_items[row];
     case MENU_SAVE: case MENU_LOAD: return slots[row];
     case MENU_RESET: return row ? "RESET CARTRIDGE" : "CANCEL";
-    case MENU_AUDIO: return "OUTPUT";
+    case MENU_AUDIO: return row ? "VOLUME" : "OUTPUT";
     case MENU_TOUCH: break;
     }
     return "";
@@ -123,8 +132,20 @@ const char *menu_label(const struct Menu *menu, unsigned row)
 
 const char *menu_value(const struct Menu *menu, unsigned row)
 {
-    if (menu->screen == MENU_AUDIO)
-        return menu->settings.route == AUDIO_HEADPHONES ? "HEADPHONES" : "SPEAKER";
+    if (menu->screen == MENU_AUDIO) {
+        unsigned route = menu->settings.route;
+        if (!row) return route == AUDIO_HEADPHONES ? "HEADPHONES" : "SPEAKER";
+        unsigned level = menu->settings.level[route], max = max_level[route];
+        static char value[8];
+        value[0] = '0' + level/10;
+        value[1] = '0' + level%10;
+        value[2] = ' ';
+        value[3] = '/';
+        value[4] = ' ';
+        value[5] = '0' + max/10;
+        value[6] = '0' + max%10;
+        return value;
+    }
     if (menu->screen == MENU_DISPLAY)
         return row ? (menu->settings.refresh == REFRESH_FULL ? "FULL" : "AUTO") :
             scales[menu->settings.display];
@@ -231,6 +252,22 @@ enum MenuAction menu_input(struct Menu *menu, KeyMask presses, struct Touch touc
             menu->selected = menu->first+MENU_ROWS;
     }
     menu->first = menu->selected / MENU_ROWS * MENU_ROWS;
+    if (menu->screen == MENU_AUDIO && menu->selected == 1) {
+        const unsigned route = menu->settings.route;
+        uint8_t *level = &menu->settings.level[route];
+        bool down = (presses & KEY_LEFT) || (tap && choose && touch.pos.x < PORTRAIT_W/2);
+        bool up = (presses & KEY_RIGHT) || (choose && !down);
+        if (down && *level) {
+            --*level;
+            settings_changed(menu);
+        } else if (up && *level < max_level[route]) {
+            ++*level;
+            settings_changed(menu);
+        } else if (!menu->status) {
+            menu->status = "LEFT / RIGHT TO ADJUST";
+        }
+        return MENU_STAY;
+    }
     if (!choose) return MENU_STAY;
 
     unsigned row = menu->selected;

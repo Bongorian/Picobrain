@@ -281,9 +281,10 @@ def run(nm, boot=None, mode="demo", model=5, force_full=False, lcd_fault=False, 
         return
     assert len(frames) == count, len(frames)
     if slow_input:
-        # A button tap started and ended during one slow frame. It must
-        # reach the next guest frame exactly once.
-        assert [i for i, held in enumerate(guest_keys) if held & 16] == [1], guest_keys
+        # A physical button tap during one slow frame reaches the next
+        # frame once. A tap where RED used to be has no game action.
+        expected = [1] if slow_input == "key" else []
+        assert [i for i, held in enumerate(guest_keys) if held & 16] == expected, guest_keys
         assert totals["video"] == count*240000
         return
     if force_full:
@@ -304,8 +305,7 @@ def run(nm, boot=None, mode="demo", model=5, force_full=False, lcd_fault=False, 
     assert len({portrait(frame, 222, 132) for frame in frames[4:]}) >= 3, "VDP did not reflect pen regions"
     assert all(heard_pcm.values()), heard_pcm
     assert totals["video"] == count*240000
-    # Input motion uses an atomic full-screen redraw on SH5; the
-    # regularly scheduled game-only updates remain packed.
+    # Input motion uses an atomic full-screen redraw on SH5.
     assert lcd_windows.count((0, 0, W, H)) > 2
     assert sum(totals.values()) < count*FULL_BYTES*0.65, totals
     if not pal:

@@ -11,8 +11,6 @@ const struct Rect view_screen = {0, 0, PORTRAIT_W, PORTRAIT_H};
 const struct Rect view_tv = {TV_X, TV_Y, TV_W, TV_H};
 const struct Rect view_spread = {BOOK_X-2, 316, BOOK_W+4, BOOK_Y+BOOK_H+4-316};
 const struct Rect view_sound = {338, 594, 128, 19};
-const struct Rect view_menu_button = {281, 315, 86, 19};
-const struct Rect view_red_button = {270, 591, 61, 24};
 extern const uint16_t boot_mark[128][128];
 
 static void box(uint16_t *fb, unsigned x, unsigned y, unsigned w, unsigned h, uint16_t color)
@@ -120,15 +118,10 @@ void view_background(uint16_t *fb, enum LaunchMode mode)
     if (mode < LAUNCH_DEMO) {
         centered(fb, 105, mode == LAUNCH_INVALID ? "CARTRIDGE ERROR" : "INSERT CARTRIDGE", TEXT, 3);
         centered(fb, 153, "OPEN THE ROM LIBRARY", SUBTLE, 2);
-        centered(fb, 178, "PRESS BACK OR TAP MENU", SUBTLE, 2);
+        centered(fb, 178, "PRESS BACK", SUBTLE, 2);
     }
     label(fb, PAD_X, 597, "PEN TABLET", TEXT, 2);
     view_audio(fb, false);
-    if (mode >= LAUNCH_DEMO) {
-        box(fb, view_red_button.x, view_red_button.y, view_red_button.w, view_red_button.h, RIM);
-        box(fb, 276, 599, 7, 7, CORAL);
-        label(fb, 290, 597, "RED", TEXT, 2);
-    }
     if (mode == LAUNCH_RECOVERY || mode == LAUNCH_DEMO)
         label(fb, 155, 597, mode == LAUNCH_RECOVERY ? "STORY ERROR / DEMO" : "DEMO",
               mode == LAUNCH_RECOVERY ? CORAL : SUBTLE, 1);
@@ -139,8 +132,6 @@ void view_book(uint16_t *fb, const uint16_t *page, unsigned number)
     const char count[] = {'0',(char)('0'+number),' ','/',' ','0','6',0};
     box(fb, view_spread.x, 316, view_spread.w, BOOK_Y-316, CASE);
     label(fb, BOOK_X, 318, "STORYBOOK", TEXT, 2);
-    box(fb, view_menu_button.x, 316, view_menu_button.w, 18, SURFACE);
-    label(fb, 301, 318, "MENU", ACCENT, 2);
     label(fb, 379, 318, count, ACCENT, 2);
     box(fb, BOOK_X-2, BOOK_Y, BOOK_W+4, BOOK_H+4, RIM);
     box(fb, BOOK_X+1, BOOK_Y+BOOK_H, BOOK_W-2, 3, PAPER_EDGE);
@@ -207,18 +198,50 @@ void view_cursor_draw(uint16_t *fb, struct Cursor *cursor, struct Point p, enum 
     }
 }
 
+static inline void video_pair(uint32_t *out, const uint16_t *first,
+                              const uint16_t *second, unsigned column)
+{
+    const uint32_t pixels = (uint32_t)second[column] << 16 | first[column];
+    __builtin_memcpy(out, &pixels, sizeof pixels);
+}
+
 static void video_rows(uint16_t *out, unsigned stride, const uint16_t *xs,
                        const uint16_t *const *rows, unsigned width, unsigned height)
 {
     unsigned x = 0;
-    for (; x+3 < width; x += 4, out += 4*stride) {
-        unsigned a = xs[x], b = xs[x+1], c = xs[x+2], d = xs[x+3];
-        for (unsigned y = 0; y < height; ++y) {
-            const uint16_t *row = rows[y];
-            out[y] = row[a];
-            out[stride+y] = row[b];
-            out[2*stride+y] = row[c];
-            out[3*stride+y] = row[d];
+    /* The panel rows are even-strided, so peel the same leading pixel
+       from every column when the destination starts on a halfword. */
+    if (!(stride & 1)) {
+        const unsigned start = ((uintptr_t)out & 2u) != 0;
+        const unsigned end = (height - start) / 2 * 2 + start;
+        for (; x+3 < width; x += 4, out += 4*stride) {
+            const unsigned a = xs[x], b = xs[x+1], c = xs[x+2], d = xs[x+3];
+            uint16_t *col_b = out + stride;
+            uint16_t *col_c = out + 2*stride;
+            uint16_t *col_d = out + 3*stride;
+            if (start) {
+                out[0] = rows[0][a];
+                col_b[0] = rows[0][b];
+                col_c[0] = rows[0][c];
+                col_d[0] = rows[0][d];
+            }
+            uint32_t *pa = __builtin_assume_aligned(out + start, 4);
+            uint32_t *pb = __builtin_assume_aligned(col_b + start, 4);
+            uint32_t *pc = __builtin_assume_aligned(col_c + start, 4);
+            uint32_t *pd = __builtin_assume_aligned(col_d + start, 4);
+            for (unsigned y = start; y < end; y += 2) {
+                const uint16_t *first = rows[y], *second = rows[y+1];
+                video_pair(pa++, first, second, a);
+                video_pair(pb++, first, second, b);
+                video_pair(pc++, first, second, c);
+                video_pair(pd++, first, second, d);
+            }
+            if (end < height) {
+                out[end] = rows[end][a];
+                col_b[end] = rows[end][b];
+                col_c[end] = rows[end][c];
+                col_d[end] = rows[end][d];
+            }
         }
     }
     for (; x < width; ++x, out += stride) {

@@ -24,6 +24,7 @@ struct Touch { struct Point pos; bool down; uint16_t raw_x, raw_y; };
 enum { CAL_LEFT = 56, CAL_RIGHT = PORTRAIT_W - 57, CAL_TOP = 128, CAL_BOTTOM = 736 };
 struct Calibration { uint16_t raw[3][2]; };
 enum AudioRoute { AUDIO_SPEAKER, AUDIO_HEADPHONES, AUDIO_ROUTES };
+enum { SPEAKER_MAX = 18, HEADPHONES_MAX = 24, AUDIO_DEFAULT_LEVEL = 8 };
 enum Surface { SURFACE_NONE, SURFACE_BOOK, SURFACE_PAD };
 struct Pen { unsigned x, y; bool down; };
 struct Contact { enum Surface surface; bool down; };

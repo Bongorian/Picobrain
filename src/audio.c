@@ -15,7 +15,12 @@ static bool dma_on, codec_on, route_saved;
 static uint8_t saved_route[4];
 static bool feed_dma(void);
 
-enum { DAC_GAIN = 0x9f };
+/* BU26154 gain codes measured by the board reference. The final two
+   speaker steps raise the analog level with the DAC below its reserved code. */
+static const uint8_t speaker_gain[SPEAKER_MAX+1] = {
+    0x6f, 0xa9, 0xaf, 0xb5, 0xbb, 0xc1, 0xc7, 0xcd, 0xd3, 0xd9,
+    0xdf, 0xe5, 0xeb, 0xf1, 0xf6, 0xfa, 0xfe, 0xfe, 0xfe,
+};
 
 static const struct RouteRegister {
     uint8_t bank, reg, mask, value;
@@ -290,10 +295,14 @@ static bool stop_codec(void)
     return restore_dac_route() && ok;
 }
 
-bool audio_start(enum AudioRoute route)
+bool audio_start(enum AudioRoute route, unsigned level)
 {
     if (dma_on) return true;
-    if (route >= AUDIO_ROUTES) return false;
+    if (route != AUDIO_SPEAKER && route != AUDIO_HEADPHONES) return false;
+    const bool speaker = route == AUDIO_SPEAKER;
+    if (level > (speaker ? SPEAKER_MAX : HEADPHONES_MAX)) return false;
+    const int gain = speaker ? speaker_gain[level] : level == HEADPHONES_MAX ? 0xfe : 0x6f + 6*level;
+    const int analog = speaker && level > 16 ? 7 + (level-16) : 7;
     if (codec_on) {
         audio_stop();
         if (codec_on) return false;
@@ -318,7 +327,7 @@ bool audio_start(enum AudioRoute route)
     for (unsigned i = 0; i < sizeof configure / sizeof configure[0]; ++i)
         if (!codec_write(configure[i][0], configure[i][1])) goto failure;
     if (!select_dac_route() || !codec_write(0x26, route == AUDIO_SPEAKER ? 0x15 : 4) ||
-        !codec_write(0x3e, DAC_GAIN) || !dma_start())
+        !codec_write(0x3e, gain) || !dma_start())
         goto failure;
 
     static const uint8_t dsp[][2] = {
@@ -335,11 +344,11 @@ bool audio_start(enum AudioRoute route)
     const unsigned final_amp = route == AUDIO_HEADPHONES ? 4 : 0x17;
     if (route == AUDIO_SPEAKER && (!codec_write(0x1c,1) || !codec_write(0x82,0x11) ||
         !codec_write(0x84,5) || codec_read(0x82) != 0x11 || codec_read(0x84) != 5 ||
-        !codec_write(0x1c,0) || !codec_write(0x26,0x15) || !codec_write(0x3a,7)))
+        !codec_write(0x1c,0) || !codec_write(0x26,0x15) || !codec_write(0x3a,analog) || codec_read(0x3a) != analog))
         goto failure;
     if (!codec_write(0x20,final_power) || !codec_write(0x26,final_amp) ||
-        !codec_write(0x3e,DAC_GAIN) || codec_read(0x20) != (int)final_power ||
-        codec_read(0x26) != (int)final_amp || codec_read(0x3e) != DAC_GAIN || !feed_dma() ||
+        !codec_write(0x3e,gain) || codec_read(0x20) != (int)final_power ||
+        codec_read(0x26) != (int)final_amp || codec_read(0x3e) != gain || !feed_dma() ||
         !codec_write(0x68,0))
         goto failure;
     int mute = codec_read(0x68);
