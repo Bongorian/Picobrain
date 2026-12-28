@@ -53,7 +53,7 @@ def device_tree(model, boot):
     return header + reserve + tree + names
 
 
-def run(nm, boot=None, mode="demo", model=5, force_full=False, lcd_fault=False):
+def run(nm, boot=None, mode="demo", model=5, force_full=False, lcd_fault=False, pal=False):
     image = Path("build/brain.zImage").read_bytes()
     assert struct.unpack_from("<III", image, 36) == (0x016f2818, BASE, BASE+len(image))
     addresses = {}
@@ -64,6 +64,10 @@ def run(nm, boot=None, mode="demo", model=5, force_full=False, lcd_fault=False):
 
     dt = device_tree(model, boot)
     story = Path("build/DEMO.BIN").read_bytes()
+    if pal:
+        # PCO1 header is 48 bytes; the diagnostic's ROM region is at 0x1f0.
+        region = 48 + 0x1f0
+        story = story[:region] + b"E" + story[region+1:]
     cpu = Uc(UC_ARCH_ARM, UC_MODE_ARM)
     cpu.ctl_set_cpu_model(UC_CPU_ARM_926)
     cpu.mem_map(BASE, 0x2000000)
@@ -199,15 +203,22 @@ def run(nm, boot=None, mode="demo", model=5, force_full=False, lcd_fault=False):
     def receive_pcm(_cpu, _address, _size, _data):
         source = cpu.reg_read(UC_ARM_REG_R0)
         samples = cpu.reg_read(UC_ARM_REG_R1)
-        assert 0 < samples <= 884
+        assert samples == (882 if pal else 735)
         if any(cpu.mem_read(source, samples * 2)):
             channel = "psg" if input_state()[1] else "adpcm"
             heard_pcm[channel] = True
+
+    def unexpected_fm_init(_cpu, _address, _size, name):
+        raise AssertionError(f"Pico firmware initialized {name}")
 
     cpu.hook_add(UC_HOOK_MEM_READ, read, begin=0x80000000, end=0x800fffff)
     cpu.hook_add(UC_HOOK_MEM_WRITE, write, begin=0x80000000, end=0x800fffff)
     cpu.hook_add(UC_HOOK_CODE, receive_pcm, begin=addresses["audio_push"], end=addresses["audio_push"])
     cpu.hook_add(UC_HOOK_CODE, launch_mode, begin=addresses["view_background"], end=addresses["view_background"])
+    for name in ("OPLL_new", "OPLL_setRate", "OPLL_reset", "YM2612Init_"):
+        if name in addresses:
+            cpu.hook_add(UC_HOOK_CODE, unexpected_fm_init, name,
+                         begin=addresses[name], end=addresses[name])
     cpu.emu_start(BASE, 0, count=190_000_000 if running else 10_000_000)
     if model != 5:
         assert not lcd_windows
@@ -237,8 +248,9 @@ def run(nm, boot=None, mode="demo", model=5, force_full=False, lcd_fault=False):
     assert all(heard_pcm.values()), heard_pcm
     assert totals["video"] == count*240000
     assert sum(totals.values()) < count*FULL_BYTES*0.45, totals
-    picture(Path("build/Picobrain-boot.png"), full_frames[0])
-    picture(Path("build/Picobrain-preview.png"), frames[-1])
+    if not pal:
+        picture(Path("build/Picobrain-boot.png"), full_frames[0])
+        picture(Path("build/Picobrain-preview.png"), frames[-1])
     print(f"LCD video {totals['video']//count:,} bytes/frame (was {FULL_BYTES:,}); "
           f"diagnostic total including input redraws {sum(totals.values()):,} bytes")
 
@@ -247,10 +259,11 @@ if __name__ == "__main__":
     nm = sys.argv[1]
     boot = sys.argv[2] if len(sys.argv) > 2 else None
     run(nm, boot)
+    run(nm, boot, pal=True)
     run(nm, boot, mode="empty")
     run(nm, boot, mode="invalid")
     run(nm, boot, mode="fallback")
     run(nm, boot, mode="story", force_full=True)
     run(nm, boot, mode="story", lcd_fault=True)
     run(nm, boot, mode="empty", model=4)
-    print("ARM926 bootstrap, windowed/full LCD, cartridge recovery, pen, page, PSG and ADPCM: OK")
+    print("ARM926 bootstrap, LCD, cartridge recovery, pen, page and Pico-only sound (NTSC/PAL): OK")

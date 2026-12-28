@@ -10,6 +10,7 @@ ARCH := -mcpu=arm926ej-s -marm -mfloat-abi=soft
 CFLAGS_ARM := $(ARCH) -O3 -g -std=gnu11 -ffreestanding -fno-common -ffunction-sections -fdata-sections -fno-strict-aliasing
 CORE_FLAGS := -DNO_SMS -DNO_32X -DEMU_C68K -DNDEBUG
 INCLUDES := -I src -isystem $(PICO) $(if $(NEWLIB_INCLUDE),-isystem $(NEWLIB_INCLUDE))
+CORE_CFLAGS := $(CFLAGS_ARM) $(CORE_FLAGS) $(INCLUDES) -include src/core_trim.h -MMD -MP
 WARNING := -Wall -Wextra -Werror
 
 CORE := pico/pico.c pico/sek.c pico/z80if.c pico/memory.c pico/videoport.c pico/draw.c \
@@ -28,7 +29,16 @@ deps:
 
 build/core/%.o: $(PICO)/%.c Makefile src/core_trim.h
 	@mkdir -p $(@D)
-	$(ARM) $(CFLAGS_ARM) $(CORE_FLAGS) $(INCLUDES) -include src/core_trim.h -MMD -MP -c $< -o $@
+	$(ARM) $(CORE_CFLAGS) -c $< -o $@
+
+build/patched/pico/sound/sound.c: $(PICO)/pico/sound/sound.c patches/pico-skip-fm.patch
+	@mkdir -p $(@D)
+	tr -d '\015' < $< > $@
+	git apply --directory=build/patched patches/pico-skip-fm.patch
+
+build/core/pico/sound/sound.o: build/patched/pico/sound/sound.c Makefile src/core_trim.h
+	@mkdir -p $(@D)
+	$(ARM) $(CORE_CFLAGS) -iquote $(PICO)/pico/sound -c $< -o $@
 
 build/core/%.o: $(PICO)/%.s
 	@mkdir -p $(@D)
@@ -64,7 +74,7 @@ build/brain.zImage: build/brain.elf
 sd: build/brain.zImage build/DEMO.BIN build/PICO-SRC.ZIP
 	python3 tools/card.py "$(BRAIN_BOOT)" build/Picobrain-SD.img
 
-build/PICO-SRC.ZIP: Makefile README.md LICENSE NOTICE uEnv.txt $(wildcard assets/* docs/* src/* tools/*.* tests/*.*)
+build/PICO-SRC.ZIP: Makefile README.md LICENSE NOTICE uEnv.txt $(wildcard assets/* docs/* patches/* src/* tools/*.* tests/*.*)
 	@mkdir -p $(@D)
 	python3 tools/source.py "$(PICO)" $@
 

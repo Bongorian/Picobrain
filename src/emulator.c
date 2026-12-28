@@ -54,6 +54,7 @@ bool emulator_load(const uint8_t *rom, size_t length)
     PicoIn.sndOut = samples;
     PicoIn.writeSound = write_sound;
     PicoIn.opt = POPT_EN_PSG | POPT_DIS_IDLE_DET | POPT_DIS_32C_BORDER;
+    PicoIn.AHW = PAHW_PICO;  // Select Pico before PicoInit configures audio.
     PicoInit();
     Pico.rom = cartridge;
     Pico.romsize = padded;
