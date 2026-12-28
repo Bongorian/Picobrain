@@ -114,7 +114,8 @@ static const uint8_t glyphs[][5] = {
     {7,8,0x70,8,7}, {0x61,0x51,0x49,0x45,0x43},
 };
 
-static void label(uint16_t *fb, unsigned x, unsigned y, const char *s, uint16_t color, unsigned size)
+static void draw_label(uint16_t *fb, unsigned x, unsigned y, const char *s,
+                       uint16_t color, unsigned size, bool native)
 {
     static const uint8_t dot[] = {0,0,0x60,0x60,0};
     static const uint8_t question[] = {2,1,0x51,9,6};
@@ -136,16 +137,27 @@ static void label(uint16_t *fb, unsigned x, unsigned y, const char *s, uint16_t 
         else continue;
         for (unsigned i = 0; i < 5; ++i)
             for (unsigned j = 0; j < 7; ++j)
-                if (g[i] & (1u << j))
-                    box(fb, x+i*size, y+j*size, size, size, color);
+                if (g[i] & (1u << j)) {
+                    if (native) fb[(y+j)*LCD_W + x+i] = color;
+                    else if (size == 1) fb[landscape_index(x+i, y+j)] = color;
+                    else box(fb, x+i*size, y+j*size, size, size, color);
+                }
     }
+}
+
+static void label(uint16_t *fb, unsigned x, unsigned y, const char *s, uint16_t color, unsigned size)
+{
+    draw_label(fb, x, y, s, color, size, false);
+}
+
+static unsigned label_width(const char *s, unsigned size)
+{
+    return *s ? (strlen(s)*6-1)*size : 0;
 }
 
 static void centered(uint16_t *fb, unsigned y, const char *s, uint16_t color, unsigned size)
 {
-    unsigned chars = 0;
-    while (s[chars]) ++chars;
-    label(fb, (PORTRAIT_W - (chars*6-1)*size)/2, y, s, color, size);
+    label(fb, (PORTRAIT_W-label_width(s, size))/2, y, s, color, size);
 }
 
 void view_boot(uint16_t *fb)
@@ -168,8 +180,8 @@ void view_background(uint16_t *fb, enum LaunchMode mode)
         centered(fb, 178, "BACK / ROM LIBRARY", PAPER, 2);
     }
     box(fb, PAD_X-2, 590, PAD_W+4, PAD_Y-590, NAVY);
-    box(fb, PAD_X+5, 597, 3, 14, ORANGE);
-    label(fb, PAD_X+15, 597, "PEN TABLET", WHITE, 2);
+    box(fb, PAD_X+5, 596, 3, 14, ORANGE);
+    label(fb, PAD_X+15, 596, "PEN TABLET", WHITE, 2);
     if (mode == LAUNCH_RECOVERY || mode == LAUNCH_DEMO)
         label(fb, 166, 600, mode == LAUNCH_RECOVERY ? "STORY ERROR / DEMO" : "DEMO",
               mode == LAUNCH_RECOVERY ? ORANGE : GUTTER, 1);
@@ -177,11 +189,13 @@ void view_background(uint16_t *fb, enum LaunchMode mode)
 
 void view_book(uint16_t *fb, const uint16_t *page, unsigned number)
 {
-    const char count[] = {'0',(char)('0'+number),' ','/',' ','0','6',0};
+    const char count[] = {(char)('0'+number),' ','/',' ','6',0};
     box(fb, view_spread.x, 316, view_spread.w, BOOK_Y-316, NAVY);
     box(fb, BOOK_X+5, 318, 3, 14, GREEN);
     label(fb, BOOK_X+15, 318, "STORYBOOK", WHITE, 2);
-    label(fb, 379, 318, count, YELLOW, 2);
+    box(fb, 349, 317, 113, 16, INK);
+    label(fb, 361, 321, "PAGE", PAPER, 1);
+    label(fb, 396, 318, count, YELLOW, 2);
     box(fb, BOOK_X-2, BOOK_Y, BOOK_W+4, BOOK_H+4, NAVY);
     box(fb, BOOK_X+1, BOOK_Y+BOOK_H, BOOK_W-2, 3, PAPER_EDGE);
     if (!page) {
@@ -221,7 +235,8 @@ struct Rect view_cursor_clear(uint16_t *fb, struct Cursor *cursor)
     return area;
 }
 
-void view_cursor_draw(uint16_t *fb, struct Cursor *cursor, struct Point p, enum Surface surface)
+void view_cursor_draw(uint16_t *fb, struct Cursor *cursor, struct Point p, enum Surface surface,
+                      bool pen_check)
 {
     if (surface == SURFACE_NONE) return;
     const struct Rect clip = surface == SURFACE_BOOK ?
@@ -233,6 +248,7 @@ void view_cursor_draw(uint16_t *fb, struct Cursor *cursor, struct Point p, enum 
     const unsigned top = p.y > clip.y+CURSOR_RADIUS ? p.y-CURSOR_RADIUS : clip.y;
     const unsigned right = p.x+CURSOR_RADIUS < clip.x+clip.w ? p.x+CURSOR_RADIUS+1 : clip.x+clip.w;
     const unsigned bottom = p.y+CURSOR_RADIUS < clip.y+clip.h ? p.y+CURSOR_RADIUS+1 : clip.y+clip.h;
+    const uint16_t highlight = !pen_check ? WHITE : surface == SURFACE_BOOK ? GREEN : ORANGE;
     cursor->area = (struct Rect){left, top, right-left, bottom-top};
     for (unsigned x = left; x < right; ++x) {
         uint16_t *out = fb + landscape_index(x, top);
@@ -242,9 +258,54 @@ void view_cursor_draw(uint16_t *fb, struct Cursor *cursor, struct Point p, enum 
             const unsigned r = dx*dx + dy*dy;
             cursor->under[(x-left)*CURSOR_SIDE+y-top] = out[y-top];
             if ((r >= 77 && r <= 144) || r <= 4)
-                out[y-top] = (r >= 96 && r <= 122) || r <= 4 ? WHITE : INK;
+                out[y-top] = (r >= 96 && r <= 122) || r <= 4 ? highlight : INK;
         }
     }
+}
+
+static void digits(char *out, unsigned value, unsigned count)
+{
+    while (count) {
+        out[--count] = '0' + value%10;
+        value /= 10;
+    }
+}
+
+void view_pen_check(uint16_t *fb, struct Pen pen, enum Surface surface)
+{
+    const struct Rect area = {PAD_X, PAD_Y+PAD_H, PAD_W, 14};
+    box(fb, area.x, area.y, area.w, area.h, YELLOW);
+    if (surface == SURFACE_NONE) {
+        centered(fb, area.y, "PEN CHECK / TAP BOOK OR PAD", NAVY, 2);
+        return;
+    }
+    char text[] = "BOOK   X 0000   Y 0000";
+    if (surface == SURFACE_PAD) memcpy(text, "PAD ", 4);
+    digits(text+9, pen.x, 4);
+    digits(text+18, pen.y, 4);
+    const unsigned x = (PORTRAIT_W-label_width(text, 2))/2;
+    box(fb, x-16, area.y+4, 7, 7, surface == SURFACE_BOOK ? GREEN : ORANGE);
+    label(fb, x, area.y, text, INK, 2);
+}
+
+struct Rect view_debug(uint16_t *fb, bool landscape, bool sampled, unsigned emu, unsigned lcd)
+{
+    const struct Rect area = landscape ? (struct Rect){454, 4, 22, 32} :
+                                         (struct Rect){0, 24, 32, 22};
+    char emu_text[] = "E ---", lcd_text[] = "L ---";
+    if (sampled) {
+        digits(emu_text+2, emu > 999 ? 999 : emu, 3);
+        digits(lcd_text+2, lcd > 999 ? 999 : lcd, 3);
+    }
+    box(fb, area.x, area.y, area.w, area.h, YELLOW);
+    if (landscape) {
+        draw_label(fb, 5, 6, emu_text, INK, 1, true);
+        draw_label(fb, 5, 17, lcd_text, INK, 1, true);
+    } else {
+        label(fb, 2, area.y+2, emu_text, INK, 1);
+        label(fb, 2, area.y+13, lcd_text, INK, 1);
+    }
+    return area;
 }
 
 static inline void video_pair(uint32_t *out, const uint16_t *first,
@@ -442,6 +503,23 @@ struct Rect view_landscape_packed(uint16_t *pixels, const struct Video *v, struc
     return (struct Rect){LCD_H-area.y-area.h, area.x-border, area.h, stride};
 }
 
+void view_thumbnail(uint16_t *out, const struct Video *v)
+{
+    unsigned w = THUMB_W, h = THUMB_W*v->h/v->w;
+    if (h > THUMB_H) {
+        h = THUMB_H;
+        w = THUMB_H*v->w/v->h;
+    }
+    uint16_t columns[THUMB_W];
+    for (unsigned x = 0; x < w; ++x) columns[x] = v->x+x*v->w/w;
+    fill_pixels(out, THUMB_W*THUMB_H, INK);
+    out += ((THUMB_H-h)/2)*THUMB_W + (THUMB_W-w)/2;
+    for (unsigned y = 0; y < h; ++y, out += THUMB_W) {
+        const uint16_t *row = v->pixels[v->y+y*v->h/h];
+        for (unsigned x = 0; x < w; ++x) out[x] = row[columns[x]];
+    }
+}
+
 void view_calibration(uint16_t *fb, unsigned step, const char *status)
 {
     static const struct Point targets[] = {{CAL_LEFT, CAL_TOP}, {CAL_RIGHT, CAL_TOP},
@@ -455,22 +533,66 @@ void view_calibration(uint16_t *fb, unsigned step, const char *status)
     centered(fb, 801, status ? status : "TAP THE CROSS / BACK TO CANCEL", WHITE, 2);
 }
 
+static void slot_card(uint16_t *fb, unsigned y, const char *title,
+                      const struct StatePreview *preview, bool selected)
+{
+    const unsigned x = 38, top = y+23;
+    const uint16_t title_color = selected ? INK : WHITE;
+    const uint16_t detail_color = selected ? NAVY : PAPER;
+    box(fb, x-2, top-2, 2*THUMB_W+4, 2*THUMB_H+4, INK);
+    label(fb, 222, y+30, title, title_color, 3);
+    if (preview->kind == PREVIEW_IMAGE) {
+        for (unsigned row = 0; row < THUMB_H; ++row)
+            for (unsigned col = 0; col < THUMB_W; ++col) {
+                uint16_t *dst = fb + landscape_index(x+2*col+1, top+2*row);
+                uint16_t color = preview->pixels[row*THUMB_W+col];
+                dst[0] = dst[1] = dst[LCD_W] = dst[LCD_W+1] = color;
+            }
+        char page[] = "PAGE 0";
+        page[5] += preview->page;
+        label(fb, 222, y+74, page, detail_color, 2);
+        return;
+    }
+    static const char *const details[] = {
+        [PREVIEW_EMPTY] = "EMPTY",
+        [PREVIEW_OTHER_ROM] = "OTHER CARTRIDGE",
+        [PREVIEW_SAVED] = "NO PREVIEW",
+        [PREVIEW_UNAVAILABLE] = "SD UNAVAILABLE",
+    };
+    box(fb, x+74, top+49, 12, 2, GUTTER);
+    label(fb, 222, y+74, details[preview->kind], detail_color, 2);
+}
+
+static void menu_button(uint16_t *fb, unsigned x, unsigned width, const char *text)
+{
+    box(fb, x, 774, width, 54, INK);
+    box(fb, x, 826, width, 2, RIM);
+    label(fb, x+(width-label_width(text, 2))/2, 794, text, WHITE, 2);
+}
+
 void view_menu(uint16_t *fb, const struct MenuView *menu)
 {
     box(fb, 0, 0, PORTRAIT_W, PORTRAIT_H, NAVY);
     box(fb, 0, 0, PORTRAIT_W, 70, YELLOW);
+    box(fb, 0, 70, 6, PORTRAIT_H-70, YELLOW);
+    box(fb, PORTRAIT_W-6, 70, 6, PORTRAIT_H-70, YELLOW);
+    box(fb, 0, PORTRAIT_H-6, PORTRAIT_W, 6, YELLOW);
     mark(fb, (PORTRAIT_W-MENU_LOGO_W)/2, 2, MENU_LOGO_W, MENU_LOGO_H, menu_mark);
-    centered(fb, 78, menu->title, WHITE, 3);
-    if (menu->cartridge) centered(fb, 107, menu->cartridge, PAPER_EDGE, 2);
-    unsigned step = menu->root ? MENU_HOME_STEP : MENU_ROW_STEP;
+    centered(fb, 80, menu->title, WHITE, 3);
+    if (menu->cartridge) centered(fb, 108, menu->cartridge, PAPER_EDGE, 2);
+    unsigned step = menu->row_step;
     for (unsigned i = 0; i < menu->count; ++i) {
         unsigned y = MENU_ROW_TOP + i*step;
         bool selected = i == menu->selected;
         unsigned height = step-6;
         unsigned text_y = y + (height-14)/2;
         unsigned width = menu->scroll_thumb.h ? MENU_SCROLL_X - 28 : 440;
-        box(fb, 20, y, width, height, selected ? YELLOW : RIM);
-        if (selected) box(fb, 20, y, 5, height, ORANGE);
+        box(fb, 20, y, width, height, selected ? YELLOW : INK);
+        box(fb, 20, y, 4, height, selected ? ORANGE : RIM);
+        if (menu->previews) {
+            slot_card(fb, y, menu->labels[i], &menu->previews[i], selected);
+            continue;
+        }
         const char *text = menu->labels[i];
         char shortened[33];
         if (menu->scroll_thumb.h && strlen(text) > sizeof shortened-1) {
@@ -479,8 +601,10 @@ void view_menu(uint16_t *fb, const struct MenuView *menu)
             text = shortened;
         }
         label(fb, menu->scroll_thumb.h ? 30 : 36, text_y, text, selected ? INK : WHITE, 2);
-        if (menu->values[i])
-            label(fb, 314, text_y, menu->values[i], selected ? NAVY : PAPER, 2);
+        if (menu->values[i]) {
+            const char *value = menu->values[i];
+            label(fb, 441-label_width(value, 2), text_y, value, selected ? NAVY : PAPER, 2);
+        }
     }
     if (menu->scroll_thumb.h) {
         struct Rect thumb = menu->scroll_thumb;
@@ -492,20 +616,13 @@ void view_menu(uint16_t *fb, const struct MenuView *menu)
     if (menu->status) {
         box(fb, 20, 688, 440, 46, INK);
         box(fb, 20, 688, 5, 46, ORANGE);
-        label(fb, 36, 704, menu->status, WHITE, 2);
+        unsigned size = label_width(menu->status, 2) <= 408 ? 2 : 1;
+        label(fb, 36, 688+(46-7*size)/2, menu->status, WHITE, size);
     }
-    if (!menu->root) {
-        box(fb, 20, 774, 150, 54, RIM);
-        label(fb, 39, 794, "BACK", WHITE, 2);
-    }
-    if (menu->prev) {
-        box(fb, 182, 774, 127, 54, RIM);
-        label(fb, 218, 794, "PREV", WHITE, 2);
-    }
-    if (menu->next) {
-        box(fb, 321, 774, 139, 54, RIM);
-        label(fb, 365, 794, "NEXT", WHITE, 2);
-    }
+    if (menu->hint) label(fb, 24, 662, menu->hint, PAPER, 2);
+    if (!menu->root) menu_button(fb, 20, 150, "BACK");
+    if (menu->prev) menu_button(fb, 182, 127, "PREV");
+    if (menu->next) menu_button(fb, 321, 139, "NEXT");
 }
 
 void view_audio(uint16_t *fb, bool audible, unsigned level)

@@ -16,9 +16,16 @@ static bool video_painted, tv_composed, menu_visible, lcd_fallback;
 static bool landscape;
 static struct Rect landscape_visible;
 static struct Menu menu;
+static struct StatePreview previews[STATE_SLOTS];
+static uint16_t thumbnail[THUMB_W * THUMB_H];
 static bool rom_identified;
 static uint32_t rom_crc;
 static char rom_name[sizeof ((struct RomEntry *)0)->name];
+static struct {
+    uint32_t start;
+    unsigned emulated, presented, emu_fps, lcd_fps;
+    bool sampled;
+} debug;
 
 static struct {
     struct Touch touch;
@@ -67,6 +74,18 @@ static void identify_rom(void)
     rom_identified = true;
 }
 
+static bool slot_screen(enum MenuScreen screen)
+{
+    return screen == MENU_SAVE || screen == MENU_LOAD;
+}
+
+static void read_previews(void)
+{
+    if (storage_ready()) identify_rom();
+    for (unsigned i = 0; i < STATE_SLOTS; ++i)
+        emulator_preview(i+1, rom_crc, story.rom_size, &previews[i]);
+}
+
 static void menu_draw(void)
 {
     if (menu.screen == MENU_TOUCH) {
@@ -76,7 +95,8 @@ static void menu_draw(void)
     struct MenuView view = {
         .title = menu_title(&menu), .cartridge = menu.cartridge, .status = menu.status,
         .selected = menu.selected-menu.first, .root = menu.screen == MENU_HOME,
-        .prev = menu.first > 0
+        .prev = menu.first > 0, .hint = menu_hint(&menu), .row_step = menu_row_step(&menu),
+        .previews = slot_screen(menu.screen) ? previews : NULL,
     };
     unsigned count = menu_count(&menu);
     if (menu.screen == MENU_ROMS && count > MENU_ROWS) {
@@ -91,13 +111,27 @@ static void menu_draw(void)
     view_menu(framebuffer, &view);
 }
 
+static struct Rect paint_debug(void)
+{
+    return view_debug(framebuffer, landscape, debug.sampled, debug.emu_fps, debug.lcd_fps);
+}
+
+static void reset_debug(void)
+{
+    debug.start = now_us();
+    debug.emulated = debug.presented = 0;
+    debug.emu_fps = debug.lcd_fps = 0;
+    debug.sampled = false;
+}
 
 static void paint_tv_in_frame(void)
 {
     if (landscape) {
         struct Rect area = view_landscape_area(&video);
-        if (area.w != landscape_visible.w || area.h != landscape_visible.h)
+        if (area.w != landscape_visible.w || area.h != landscape_visible.h) {
             view_landscape_background(framebuffer);
+            if (menu.settings.options & OPT_DEBUG) paint_debug();
+        }
         view_landscape_video(framebuffer, &video, area);
         landscape_visible = area;
     } else {
@@ -122,9 +156,12 @@ static void paint_playfield(enum LaunchMode mode, unsigned page, bool audible)
         view_book(framebuffer, story.pages[page], page);
         view_pad(framebuffer);
         view_audio(framebuffer, audible, volume_level());
+        if (menu.settings.options & OPT_PEN_CHECK)
+            view_pen_check(framebuffer, (struct Pen){0}, SURFACE_NONE);
     }
     tv_composed = false;
     if (video_painted) paint_tv_in_frame();
+    if (menu.settings.options & OPT_DEBUG) paint_debug();
 }
 
 static struct Rect pack_tv(unsigned slot, struct Rect last_native)
@@ -207,6 +244,7 @@ void brain_main(unsigned zero, unsigned mach, uintptr_t dt)
     if (menu_visible)
         input.physical = input.previous_raw = keys_read();
     input.next_scan = now_us();
+    debug.start = input.next_scan;
     uint32_t next_frame = input.next_scan, next_video = next_frame;
     uint32_t next_ui = next_frame;
     unsigned fps = running ? emulator_fps() : 60;
@@ -239,8 +277,10 @@ void brain_main(unsigned zero, unsigned mach, uintptr_t dt)
         if (menu_visible) {
             bool changed = presses || touch.down != menu.touch_down;
             unsigned previous_first = menu.first;
+            enum MenuScreen previous_screen = menu.screen;
             enum MenuAction action = menu_input(&menu, presses, touch);
             changed |= menu.first != previous_first;
+            if (menu.screen != previous_screen && slot_screen(menu.screen)) read_previews();
             if (action == MENU_ROM_SELECTED || action == MENU_SAVE_SLOT || action == MENU_LOAD_SLOT) {
                 menu.status = action == MENU_SAVE_SLOT ? "SAVING STATE" :
                     action == MENU_LOAD_SLOT ? "READING STATE" : "READING ROM / BOOK";
@@ -252,10 +292,6 @@ void brain_main(unsigned zero, unsigned mach, uintptr_t dt)
                 menu_draw();
                 if (!present(view_screen, &launch.full_refresh)) return;
                 menu.status = audio_test(menu.settings.route, menu.settings.level[menu.settings.route]);
-                if (!lcd_ready() && !wait_clear(LCDIF, 1, 100000)) {
-                    if (!recover_lcd(&launch.full_refresh)) return;
-                    if (!wait_clear(LCDIF, 1, 100000)) return;
-                }
             }
             if (action == MENU_ROM_SELECTED) {
                 const struct RomEntry *entry = &menu.library.roms[menu.selected];
@@ -281,8 +317,12 @@ void brain_main(unsigned zero, unsigned mach, uintptr_t dt)
                 unsigned slot = menu.selected+1;
                 identify_rom();
                 if (action == MENU_SAVE_SLOT) {
-                    menu.status = emulator_save(slot, rom_crc, story.rom_size, page) ?
-                        "STATE SAVED" : "STATE WRITE FAILED";
+                    bool have_image = video_painted && video.w && video.h;
+                    if (have_image) view_thumbnail(thumbnail, &video);
+                    bool saved = emulator_save(slot, rom_crc, story.rom_size, page,
+                                               have_image ? thumbnail : NULL);
+                    menu.status = saved ? "STATE SAVED" : "STATE WRITE FAILED";
+                    if (saved) emulator_preview(slot, rom_crc, story.rom_size, &previews[slot-1]);
                 } else if (emulator_restore(slot, rom_crc, story.rom_size, &page)) {
                     video_painted = false;
                     action = MENU_RESUME;
@@ -295,6 +335,9 @@ void brain_main(unsigned zero, unsigned mach, uintptr_t dt)
                 page = 0;
                 video_painted = false;
                 action = MENU_RESUME;
+            }
+            if ((action == MENU_RESUME || changed) && !lcd_ready() && !wait_clear(LCDIF, 1, 100000)) {
+                if (!recover_lcd(&launch.full_refresh) || !wait_clear(LCDIF, 1, 100000)) return;
             }
             if (action == MENU_RESUME) {
                 menu_visible = false;
@@ -317,6 +360,7 @@ void brain_main(unsigned zero, unsigned mach, uintptr_t dt)
                 last_native = (struct Rect){0};
                 shown_surface = SURFACE_NONE;
                 shown_page = page;
+                if (menu.settings.options & OPT_DEBUG) reset_debug();
                 paint_playfield(launch.mode, page, shown_audio);
                 if (!present(view_screen, &launch.full_refresh)) return;
                 next_frame = next_video = next_ui = now_us();
@@ -341,6 +385,7 @@ void brain_main(unsigned zero, unsigned mach, uintptr_t dt)
             shown_level = volume_level();
             video_painted |= pending_frame;
             pending_frame = false;
+            if (menu.settings.options & OPT_DEBUG) reset_debug();
             paint_playfield(launch.mode, page, audible);
             if (!present(view_screen, &launch.full_refresh)) return;
             continue;
@@ -379,6 +424,7 @@ void brain_main(unsigned zero, unsigned mach, uintptr_t dt)
             }
         }
 
+        const bool debug_on = menu.settings.options & OPT_DEBUG;
         int32_t lag = now - next_frame;
         if (running && lag >= 0 && audio_can_frame()) {
             /* In partial mode, prepare each frame the LCD can accept. When
@@ -390,6 +436,7 @@ void brain_main(unsigned zero, unsigned mach, uintptr_t dt)
                         (skipped_frames >= allowed_skips || (unsigned)lag < frame_us);
             unsigned held = suppress_keys ? 0 : game_keys(&menu.settings, input.physical, !landscape);
             emulator_frame(held | latched_buttons, page, pen, draw);
+            if (debug_on) ++debug.emulated;
             latched_buttons = 0;
             touch = input.touch;
             if (suppress_touch) touch.down = false;
@@ -416,8 +463,26 @@ void brain_main(unsigned zero, unsigned mach, uintptr_t dt)
             continue;
         }
 
+        struct Rect debug_dirty = {0};
+        if (debug_on && now - debug.start >= 1000000) {
+            uint32_t milliseconds = (now - debug.start)/1000;
+            debug.emu_fps = (debug.emulated*1000 + milliseconds/2)/milliseconds;
+            debug.lcd_fps = (debug.presented*1000 + milliseconds/2)/milliseconds;
+            debug.start = now;
+            debug.emulated = debug.presented = 0;
+            debug.sampled = true;
+            debug_dirty = paint_debug();
+            /* Upload the small margin independently of TV and pen windows. */
+            if (!launch.full_refresh) {
+                if (!present(debug_dirty, &launch.full_refresh)) return;
+                continue;
+            }
+        }
         if (landscape) {
-            if (!pending_frame) continue;
+            if (!pending_frame) {
+                if (debug_dirty.w && !present(debug_dirty, &launch.full_refresh)) return;
+                continue;
+            }
             pending_frame = false;
             video_painted = true;
             next_video = now + 33333;
@@ -430,6 +495,7 @@ void brain_main(unsigned zero, unsigned mach, uintptr_t dt)
                 if (!lcd_present_packed(video_pixels.landscape, window) &&
                     !recover_lcd(&launch.full_refresh)) return;
             }
+            if (debug_on) ++debug.presented;
             continue;
         }
 
@@ -439,7 +505,7 @@ void brain_main(unsigned zero, unsigned mach, uintptr_t dt)
         const bool ui_due = (int32_t)(now - next_ui) >= 0 &&
                             (page != shown_page || moved || audible != shown_audio ||
                              volume_level() != shown_level);
-        struct Rect dirty = {0};
+        struct Rect dirty = debug_dirty;
         if (ui_due) {
             if (moved || page != shown_page)
                 dirty = rect_union(dirty, view_cursor_clear(framebuffer, &cursor));
@@ -449,8 +515,10 @@ void brain_main(unsigned zero, unsigned mach, uintptr_t dt)
                 dirty = rect_union(dirty, view_spread);
             }
             if (moved || page != shown_page) {
-                view_cursor_draw(framebuffer, &cursor, touch.pos, surface);
+                const bool pen_check = menu.settings.options & OPT_PEN_CHECK;
+                view_cursor_draw(framebuffer, &cursor, touch.pos, surface, pen_check);
                 dirty = rect_union(dirty, cursor.area);
+                if (moved && pen_check) view_pen_check(framebuffer, pen, surface);
             }
             if (audible != shown_audio || volume_level() != shown_level) {
                 view_audio(framebuffer, audible, volume_level());
@@ -469,6 +537,7 @@ void brain_main(unsigned zero, unsigned mach, uintptr_t dt)
             if ((pending_frame || video_painted) && !tv_composed) paint_tv_in_frame();
             if (pending_frame) {
                 video_painted = true;
+                if (debug_on) ++debug.presented;
                 next_video = now + 33333;
                 pending_frame = false;
                 packed = (struct Rect){0};
@@ -479,6 +548,7 @@ void brain_main(unsigned zero, unsigned mach, uintptr_t dt)
         if (pending_frame && (!dirty.w || launch.full_refresh)) {
             pending_frame = false;
             video_painted = true;
+            if (debug_on) ++debug.presented;
             next_video = now + 33333;
             if (!launch.full_refresh) {
                 if (!packed.w) packed = pack_tv(pack_slot, last_native);

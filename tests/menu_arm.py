@@ -19,6 +19,7 @@ SSP = 0x80012000
 RUN, PRESENT, EMPTY = 1 << 29, 1 << 29, 1 << 5
 DATA, STATUS, R1 = SSP+0x90, SSP+0x100, SSP+0xa0
 BOOT, SAVE = 2048, 133120
+THUMB_BASE = SAVE+5+6*321
 KEYS = {"U": (3, 4), "D": (1, 4), "L": (2, 4), "R": (3, 3),
         "E": (0, 4), "B": (4, 4), "X": (2, 6), "C": (3, 6), "T": (5, 1),
         "H": (0, 5), "+": (4, 6), "-": (5, 6), "A": (6, 6)}
@@ -340,6 +341,17 @@ class LiveControls(MenuTrial):
             self.pen.append(cpu.reg_read(UC_ARM_REG_R3))
 
 
+class Diagnostics(MenuTrial):
+    def __init__(self, disk, script):
+        super().__init__(disk, script)
+        self.debug_windows = set()
+
+    def lcd(self, panel, region):
+        super().lcd(panel, region)
+        if region in ((24, 448, 22, 32), (4, 4, 32, 22)):
+            self.debug_windows.add(region)
+
+
 def keys(sequence):
     return [event for key in sequence for event in (key, None)]
 
@@ -409,6 +421,41 @@ def recorded_pen(low, high):
     return check
 
 
+def pen_footnote(color):
+    def check(trial):
+        assert any(portrait(trial.tv, x, 846) == color for x in range(80, 120))
+    return check
+
+
+def fps_overlay(visible, landscape=False):
+    def check(trial):
+        # The E glyph starts at the top-left of each compact readout.
+        x, y = (473, 5) if landscape else (2, 26)
+        assert portrait(trial.tv, x, y) == (0x08a8 if visible else 0xfe60)
+        if visible:
+            # A dash occupies the middle row, while a sampled zero paints its top.
+            x, y = (473, 18) if landscape else (15, 26)
+            assert portrait(trial.tv, x, y) == 0x08a8, "FPS was not sampled"
+    return check
+
+
+def slot_image(bank, saved_page):
+    def check(trial):
+        raw = b"".join(trial.disk[THUMB_BASE+bank*16+i] for i in range(16))[:8000]
+        header = trial.disk[SAVE+5+bank*321]
+        assert struct.unpack_from("<4I", header, 72) == (
+            0x314d4854, crc32(raw), saved_page, crc32(header[:84]))
+        pixels = struct.unpack("<4000H", raw)
+        assert len(set(pixels)) > 2, "thumbnail has no gameplay detail"
+        assert all(portrait(trial.tv, 38+2*(i%80), 155+2*(i//80)) == pixel
+                   for i, pixel in enumerate(pixels))
+        picture(Path("build/Picobrain-state.png"), trial.tv)
+    return check
+
+
+def slot_placeholder(trial):
+    assert portrait(trial.tv, 112, 204) == 0xb5dc
+
 
 def screen_in(region):
     def screen(trial):
@@ -438,6 +485,23 @@ def main(nm, boot):
     ])
     run(nm, boot, scenario=live, fast_ram=True, lcd_pipeline=True)
     assert live.started == [8, 9] and live.stream and live.writes > 0
+    diagnostic_disk = sd_disk(pack)
+    diagnostics = Diagnostics(diagnostic_disk, [
+        None, fps_overlay(False),
+        *keys("BDDE" + "DDEDEBB"),  # PEN CHECK and DEBUG INFO.
+        (124, 500), pen_footnote(0x052a), None,
+        (160, 649), pen_footnote(0xf420), None,
+        *([None]*32), fps_overlay(True),
+        *keys("H"), *([None]*32), fps_overlay(True, landscape=True), *keys("H"),
+    ])
+    run(nm, boot, scenario=diagnostics, fast_ram=True)
+    assert diagnostics.debug_windows == {(24, 448, 22, 32), (4, 4, 32, 22)}
+    reboot = MenuTrial(diagnostic_disk, [
+        None, (124, 500), pen_footnote(0x052a), None,
+        *keys("BDDE" + "DDDEBB"),  # Disable only DEBUG INFO.
+        fps_overlay(False), (160, 649), pen_footnote(0xf420), None,
+    ])
+    run(nm, boot, scenario=reboot, fast_ram=True)
     scroll = MenuTrial(sd_disk(pack, extra=16), [
         None, waiting_for_selection,
         (444, 175), (260, 645), scrolled_to(9), None,
@@ -467,8 +531,10 @@ def main(nm, boot):
         *keys("BDDDE" + "D"*6 + "ECBB"),  # NEXT PAGE bound to C.
         *keys("TX"), page(0), *keys("C"), page(1),
         *keys("BDDDDEE"),  # Save page 1.
+        slot_image(0, 1),
         *keys("BBCC"), page(3),
         *keys("BDDDDEE"),  # Save another generation.
+        slot_image(1, 3),
         *keys("BDDDDDDEDE"), page(0),  # Confirm reset.
         *keys("BDDDDD" + "EE"), page(3),
         *keys("BDE" + "DD" + "E"),  # Reject the broken ROM.
@@ -480,6 +546,14 @@ def main(nm, boot):
     assert first.restores == [True, False], first.restores
     assert first.saved and first.writes < 500, first.writes
     assert first.shared_key_seen, "could not sample the SD-shared keyboard column"
+    # A damaged thumbnail leaves the newest saved state loadable.
+    damaged = {**disk, THUMB_BASE+16: bytearray(disk[THUMB_BASE+16])}
+    damaged[THUMB_BASE+16][100] ^= 1
+    restore_with_no_image = MenuTrial(damaged, [
+        None, *keys("BDDDDDE"), slot_placeholder, *keys("E"), page(3),
+    ], writing=False)
+    run(nm, boot, scenario=restore_with_no_image)
+    assert restore_with_no_image.restores == [True]
     # Simulate an older, dense bank alongside a newer sparse bank. Loading
     # falls back to the dense bank after its newer sibling is corrupted.
     legacy = disk[SAVE+5]
@@ -519,11 +593,12 @@ def main(nm, boot):
     ])
     run(nm, boot, scenario=calibration)
     settings = calibrated_card[SAVE+4]
-    assert settings[0] == 3 and settings[9] == 14
+    assert settings[0] == 4 and settings[9] == 14 and settings[28] == 0
     assert settings[12] == 1 and settings[13] == 1, settings[:14]
     assert settings[26:28] == bytes([8, 9]), settings[26:28]
     assert calibration.tone_tests == [(1, 9, calibration.writes)], calibration.tone_tests
-    print("ARM926 menu, pen, ROM fallback, remapping, calibration, audio test and SD persistence: OK")
+    print("ARM926 menu, pen/FPS diagnostics, thumbnails, ROM fallback, remapping, "
+          "calibration, audio test and SD persistence: OK")
 
 
 if __name__ == "__main__":

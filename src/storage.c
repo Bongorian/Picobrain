@@ -5,7 +5,9 @@
 enum { SAVE_SECTORS = 2048, BANK_SECTORS = 1 + STATE_LIMIT/512 };
 enum { JOURNAL_MAGIC = 0x31534250, SPARSE_MAGIC = 0x32534250, CARD_ID = 0x5049434f };
 enum { MAP_WORDS = (STATE_LIMIT/512 + 31)/32 };
-_Static_assert(5 + STATE_SLOTS*2*BANK_SECTORS <= SAVE_SECTORS, "save partition overflow");
+enum { THUMB_MAGIC = 0x314d4854, THUMB_BYTES = 2*THUMB_W*THUMB_H,
+       THUMB_BASE = 5 + STATE_SLOTS*2*BANK_SECTORS, THUMB_SECTORS = (THUMB_BYTES+511)/512 };
+_Static_assert(THUMB_BASE + STATE_SLOTS*2*THUMB_SECTORS <= SAVE_SECTORS, "save partition overflow");
 
 static struct {
     uint32_t root, fat, fat_size, data, clusters, per_cluster, journal, rom_dir;
@@ -358,7 +360,9 @@ void storage_keep_rom(void)
 struct Record {
     uint32_t magic, generation, rom_crc, rom_size, size, payload_crc, header_crc;
     uint32_t zero_map[MAP_WORDS], map_crc;
+    uint32_t thumb_magic, thumb_crc, thumb_page, thumb_header_crc;
 };
+_Static_assert(sizeof(struct Record) <= sizeof(Sector), "state header exceeds one sector");
 
 bool storage_ready(void) { return fs.journal != 0; }
 
@@ -366,6 +370,11 @@ static uint32_t bank_lba(unsigned slot, unsigned bank)
 {
     if (!slot) return fs.journal + 1 + 2*bank;
     return fs.journal + 5 + ((slot-1)*2+bank)*BANK_SECTORS;
+}
+
+static uint32_t thumbnail_lba(unsigned slot, unsigned bank)
+{
+    return fs.journal + THUMB_BASE + ((slot-1)*2+bank)*THUMB_SECTORS;
 }
 
 /* Settings and states both use two banks. LBA 0 is the format marker. */
@@ -410,6 +419,66 @@ static bool newer(uint32_t a, uint32_t b)
     return (int32_t)(a-b) > 0;
 }
 
+static bool record_matches(const struct Record *r, uint32_t rom_crc, uint32_t rom_size,
+                           unsigned size)
+{
+    return r->rom_crc == rom_crc && r->rom_size == rom_size && r->size == size;
+}
+
+void storage_preview(unsigned slot, uint32_t rom_crc, uint32_t rom_size, unsigned state_size,
+                     struct StatePreview *preview)
+{
+    preview->kind = PREVIEW_UNAVAILABLE;
+    if (!fs.journal || !slot || slot > STATE_SLOTS) return;
+    struct Record records[2];
+    bool matches[2];
+    bool populated = false, io_error = false;
+    for (unsigned i = 0; i < 2; ++i) {
+        enum RecordStatus status = record_read(slot, i, &records[i]);
+        populated |= status == RECORD_VALID;
+        io_error |= status == RECORD_IO_ERROR;
+        matches[i] = status == RECORD_VALID && record_matches(&records[i], rom_crc, rom_size,
+                                                              state_size);
+    }
+    if (!matches[0] && !matches[1]) {
+        if (!io_error) preview->kind = populated ? PREVIEW_OTHER_ROM : PREVIEW_EMPTY;
+        return;
+    }
+    preview->kind = PREVIEW_SAVED;
+    unsigned bank = matches[1] && (!matches[0] || newer(records[1].generation, records[0].generation));
+    const struct Record *r = &records[bank];
+    if (r->thumb_magic != THUMB_MAGIC || r->thumb_page >= STORY_PAGES ||
+        r->thumb_header_crc != data_crc(r, offsetof(struct Record, thumb_header_crc)))
+        return;
+    uint32_t lba = thumbnail_lba(slot, bank);
+    uint8_t *out = (uint8_t *)preview->pixels;
+    for (unsigned left = THUMB_BYTES; left; ++lba) {
+        unsigned bytes = left < 512 ? left : 512;
+        if (!sd_read(lba, &sector)) return;
+        memcpy(out, sector.bytes, bytes);
+        out += bytes;
+        left -= bytes;
+    }
+    if (data_crc(preview->pixels, THUMB_BYTES) != r->thumb_crc) return;
+    preview->page = r->thumb_page;
+    preview->kind = PREVIEW_IMAGE;
+}
+
+static bool write_thumbnail(unsigned slot, unsigned bank, const uint16_t *pixels)
+{
+    uint32_t lba = thumbnail_lba(slot, bank);
+    const uint8_t *in = (const uint8_t *)pixels;
+    for (unsigned left = THUMB_BYTES; left; ++lba) {
+        unsigned bytes = left < 512 ? left : 512;
+        if (bytes < 512) memset(sector.bytes+bytes, 0, 512-bytes);
+        memcpy(sector.bytes, in, bytes);
+        if (!sd_write(lba, &sector)) return false;
+        in += bytes;
+        left -= bytes;
+    }
+    return true;
+}
+
 bool storage_load(unsigned slot, uint32_t rom_crc, uint32_t rom_size,
                   void *data, unsigned size)
 {
@@ -417,8 +486,8 @@ bool storage_load(unsigned slot, uint32_t rom_crc, uint32_t rom_size,
     struct Record r[2];
     bool valid[2];
     for (unsigned i = 0; i < 2; ++i)
-        valid[i] = record_read(slot, i, &r[i]) == RECORD_VALID && r[i].rom_crc == rom_crc &&
-                   r[i].rom_size == rom_size && r[i].size == size;
+        valid[i] = record_read(slot, i, &r[i]) == RECORD_VALID &&
+                   record_matches(&r[i], rom_crc, rom_size, size);
     unsigned bank = valid[1] && (!valid[0] || newer(r[1].generation, r[0].generation));
     if (valid[bank] && record_payload(slot, bank, &r[bank], data)) return true;
     bank ^= 1;
@@ -426,7 +495,7 @@ bool storage_load(unsigned slot, uint32_t rom_crc, uint32_t rom_size,
 }
 
 bool storage_save(unsigned slot, uint32_t rom_crc, uint32_t rom_size,
-                  const void *data, unsigned size)
+                  const void *data, unsigned size, const uint16_t *thumbnail, unsigned page)
 {
     if (!fs.journal || slot > STATE_SLOTS || !size ||
         size > (slot ? STATE_LIMIT : 512)) return false;
@@ -462,6 +531,14 @@ bool storage_save(unsigned slot, uint32_t rom_crc, uint32_t rom_size,
     if (header.magic == SPARSE_MAGIC)
         header.map_crc = data_crc(header.zero_map, sizeof header.zero_map);
     header.header_crc = data_crc(&header, offsetof(struct Record, header_crc));
+    /* Commit the image and state together using the existing bank header.
+       Old records have no image, and image failure can still leave a usable state. */
+    if (slot && thumbnail && page < STORY_PAGES && write_thumbnail(slot, bank, thumbnail)) {
+        header.thumb_magic = THUMB_MAGIC;
+        header.thumb_page = page;
+        header.thumb_crc = data_crc(thumbnail, THUMB_BYTES);
+        header.thumb_header_crc = data_crc(&header, offsetof(struct Record, thumb_header_crc));
+    }
     memset(&sector, 0, sizeof sector);
     memcpy(sector.bytes, &header, sizeof header);
     return sd_write(lba, &sector);

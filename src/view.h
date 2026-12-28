@@ -13,10 +13,11 @@ struct Cursor {
 };
 
 struct MenuView {
-    const char *title, *cartridge, *status;
+    const char *title, *cartridge, *status, *hint;
     const char *labels[MENU_ROWS], *values[MENU_ROWS];
+    const struct StatePreview *previews;
     struct Rect scroll_thumb;
-    unsigned count, selected;
+    unsigned count, selected, row_step;
     bool root, prev, next, scrolling;
 };
 
@@ -36,6 +37,10 @@ struct Rect view_landscape_area(const struct Video *source);
 void view_landscape_background(uint16_t *fb);
 void view_landscape_video(uint16_t *fb, const struct Video *source, struct Rect area);
 struct Rect view_landscape_packed(uint16_t *pixels, const struct Video *source, struct Rect area);
+void view_thumbnail(uint16_t *out, const struct Video *source);
 struct Rect view_cursor_clear(uint16_t *fb, struct Cursor *cursor);
-void view_cursor_draw(uint16_t *fb, struct Cursor *cursor, struct Point p, enum Surface surface);
+void view_cursor_draw(uint16_t *fb, struct Cursor *cursor, struct Point p, enum Surface surface,
+                      bool pen_check);
+void view_pen_check(uint16_t *fb, struct Pen pen, enum Surface surface);
+struct Rect view_debug(uint16_t *fb, bool landscape, bool sampled, unsigned emu, unsigned lcd);
 void view_audio(uint16_t *fb, bool audible, unsigned level);

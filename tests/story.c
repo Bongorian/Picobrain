@@ -102,14 +102,14 @@ int main(void)
     const uint16_t before = pixel(PAD_X, PAD_Y);
     struct Cursor cursor = {0};
     p = (struct Point){PAD_X, PAD_Y};
-    view_cursor_draw(fb, &cursor, p, SURFACE_PAD);
+    view_cursor_draw(fb, &cursor, p, SURFACE_PAD, false);
     assert(pixel(PAD_X, PAD_Y) != before);
     struct Rect delta = view_cursor_clear(fb, &cursor);
     assert(delta.x == PAD_X && delta.y == PAD_Y && delta.w == CURSOR_RADIUS+1);
     assert(pixel(PAD_X, PAD_Y) == before);
     assert(pixel(BOOK_X, BOOK_Y) == 0x1234);
     p = (struct Point){BOOK_X, BOOK_Y};
-    view_cursor_draw(fb, &cursor, p, SURFACE_BOOK);
+    view_cursor_draw(fb, &cursor, p, SURFACE_BOOK, false);
     assert(pixel(BOOK_X, BOOK_Y) != 0x1234);
     view_cursor_clear(fb, &cursor);
     assert(pixel(BOOK_X, BOOK_Y) == 0x1234);

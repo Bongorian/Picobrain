@@ -124,7 +124,13 @@ static struct Snapshot {
 } snapshot;
 _Static_assert(sizeof snapshot <= STATE_LIMIT, "snapshot exceeds SD bank");
 
-bool emulator_save(unsigned slot, uint32_t rom_crc, uint32_t rom_size, unsigned page)
+void emulator_preview(unsigned slot, uint32_t rom_crc, uint32_t rom_size, struct StatePreview *preview)
+{
+    storage_preview(slot, rom_crc, rom_size, sizeof snapshot, preview);
+}
+
+bool emulator_save(unsigned slot, uint32_t rom_crc, uint32_t rom_size, unsigned page,
+                   const uint16_t *thumbnail)
 {
     snapshot.version = SNAPSHOT_VERSION;
     snapshot.page = page;
@@ -142,7 +148,7 @@ bool emulator_save(unsigned slot, uint32_t rom_crc, uint32_t rom_size, unsigned 
     snapshot.pcm_size = PicoPicoPCMSave(snapshot.pcm, sizeof snapshot.pcm);
     snapshot.io_size = io_ports_pack(snapshot.io, sizeof snapshot.io);
     return snapshot.pcm_size > 0 &&
-           storage_save(slot, rom_crc, rom_size, &snapshot, sizeof snapshot);
+           storage_save(slot, rom_crc, rom_size, &snapshot, sizeof snapshot, thumbnail, page);
 }
 
 bool emulator_restore(unsigned slot, uint32_t rom_crc, uint32_t rom_size, unsigned *page)

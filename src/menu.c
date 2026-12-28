@@ -1,10 +1,13 @@
 #include "menu.h"
 
-enum { SETTINGS_VERSION = 3 };
+enum { SETTINGS_VERSION = 4 };
 enum AudioRow { AUDIO_OUTPUT_ROW, AUDIO_VOLUME_ROW, AUDIO_TEST_ROW, AUDIO_ROWS };
+enum DisplayRow { SCALE_ROW, REFRESH_ROW, PEN_CHECK_ROW, DEBUG_ROW, DISPLAY_ROWS };
 enum { V1_SETTINGS_SIZE = offsetof(struct Settings, route),
-       V2_SETTINGS_SIZE = offsetof(struct Settings, level) };
-_Static_assert(V1_SETTINGS_SIZE == 12 && V2_SETTINGS_SIZE == 26, "legacy settings records");
+       V2_SETTINGS_SIZE = offsetof(struct Settings, level),
+       V3_SETTINGS_SIZE = offsetof(struct Settings, options) };
+_Static_assert(V1_SETTINGS_SIZE == 12 && V2_SETTINGS_SIZE == 26 &&
+               V3_SETTINGS_SIZE == 28, "legacy settings records");
 static const uint8_t max_level[AUDIO_ROUTES] = {SPEAKER_MAX, HEADPHONES_MAX};
 static const char *const physical_names[PHYSICAL_KEYS] = {
     "UP", "DOWN", "LEFT", "RIGHT", "ENTER", "Z", "X", "BACKSPACE", "ONSEI", "BACK",
@@ -33,6 +36,7 @@ static bool valid(const struct Settings *settings)
 {
     if (settings->version != SETTINGS_VERSION || settings->display >= DISPLAY_MODES ||
         settings->refresh >= REFRESH_MODES || settings->route >= AUDIO_ROUTES ||
+        (settings->options & ~(OPT_PEN_CHECK | OPT_DEBUG)) ||
         settings->level[AUDIO_SPEAKER] > SPEAKER_MAX ||
         settings->level[AUDIO_HEADPHONES] > HEADPHONES_MAX ||
         settings->calibrated > 1 || (settings->calibrated && !calibration_valid(&settings->calibration)))
@@ -57,7 +61,11 @@ void menu_init(struct Menu *menu)
         return;
     }
     defaults(&saved);
-    bool found = storage_load(0, 0, 0, &saved, V2_SETTINGS_SIZE) && saved.version == 2;
+    bool found = storage_load(0, 0, 0, &saved, V3_SETTINGS_SIZE) && saved.version == 3;
+    if (!found) {
+        defaults(&saved);
+        found = storage_load(0, 0, 0, &saved, V2_SETTINGS_SIZE) && saved.version == 2;
+    }
     if (!found) {
         defaults(&saved);
         found = storage_load(0, 0, 0, &saved, V1_SETTINGS_SIZE) && saved.version == 1;
@@ -71,7 +79,7 @@ static void settings_changed(struct Menu *menu)
     if (!storage_ready()) {
         menu->volume_pending = false;
         menu->status = "APPLIED FOR THIS SESSION";
-    } else if (storage_save(0, 0, 0, &menu->settings, sizeof menu->settings)) {
+    } else if (storage_save(0, 0, 0, &menu->settings, sizeof menu->settings, NULL, 0)) {
         menu->volume_pending = false;
         menu->status = "SETTINGS SAVED";
     } else {
@@ -123,7 +131,7 @@ unsigned menu_count(const struct Menu *menu)
     switch (menu->screen) {
     case MENU_HOME: return sizeof main_items / sizeof *main_items;
     case MENU_ROMS: return menu->library.count;
-    case MENU_DISPLAY: return 2;
+    case MENU_DISPLAY: return DISPLAY_ROWS;
     case MENU_KEYS: return GAME_KEYS + 1;
     case MENU_SAVE: case MENU_LOAD: return STATE_SLOTS;
     case MENU_RESET: return 2;
@@ -131,6 +139,13 @@ unsigned menu_count(const struct Menu *menu)
     case MENU_AUDIO: return AUDIO_ROWS;
     }
     return 0;
+}
+
+unsigned menu_row_step(const struct Menu *menu)
+{
+    if (menu->screen == MENU_HOME) return MENU_HOME_STEP;
+    if (menu->screen == MENU_SAVE || menu->screen == MENU_LOAD) return MENU_SLOT_STEP;
+    return MENU_ROW_STEP;
 }
 
 const char *menu_title(const struct Menu *menu)
@@ -148,7 +163,10 @@ const char *menu_label(const struct Menu *menu, unsigned row)
     switch (menu->screen) {
     case MENU_HOME: return main_items[row];
     case MENU_ROMS: return menu->library.roms[row].name;
-    case MENU_DISPLAY: return row ? "LCD REFRESH" : "GAME SCALE";
+    case MENU_DISPLAY: {
+        static const char *const items[] = {"GAME SCALE", "LCD REFRESH", "PEN CHECK", "DEBUG INFO"};
+        return items[row];
+    }
     case MENU_KEYS: return key_items[row];
     case MENU_SAVE: case MENU_LOAD: return slots[row];
     case MENU_RESET: return row ? "RESET CARTRIDGE" : "CANCEL";
@@ -178,13 +196,26 @@ const char *menu_value(const struct Menu *menu, unsigned row)
         value[6] = '0' + max%10;
         return value;
     }
-    if (menu->screen == MENU_DISPLAY)
-        return row ? (menu->settings.refresh == REFRESH_FULL ? "FULL" : "AUTO") :
-            scales[menu->settings.display];
+    if (menu->screen == MENU_DISPLAY) {
+        if (row == SCALE_ROW) return scales[menu->settings.display];
+        if (row == REFRESH_ROW) return menu->settings.refresh == REFRESH_FULL ? "FULL" : "AUTO";
+        unsigned flag = row == PEN_CHECK_ROW ? OPT_PEN_CHECK : OPT_DEBUG;
+        return menu->settings.options & flag ? "ON" : "OFF";
+    }
     if (menu->screen == MENU_KEYS && row < GAME_KEYS)
         return menu->waiting && row == menu->selected ? "PRESS KEY" :
             physical_names[menu->settings.binding[row]];
     return NULL;
+}
+
+const char *menu_hint(const struct Menu *menu)
+{
+    if (menu->screen != MENU_DISPLAY) return NULL;
+    static const char *const hints[] = {
+        "PORTRAIT GAME SCREEN SIZE", "LCD UPDATE METHOD",
+        "BOOK / PAD COORDINATES IN PORTRAIT", "EMU / LCD FPS IN THE SIDE MARGIN",
+    };
+    return hints[menu->selected];
 }
 
 static void select_screen(struct Menu *menu, enum MenuScreen screen)
@@ -306,7 +337,7 @@ enum MenuAction menu_input(struct Menu *menu, KeyMask presses, struct Touch touc
     const bool scrollbar = library && count > MENU_ROWS;
     if (scrollbar && scroll_roms(menu, count, touch, tap)) return MENU_STAY;
     bool choose = (presses & KEY_RED) != 0;
-    unsigned step = menu->screen == MENU_HOME ? MENU_HOME_STEP : MENU_ROW_STEP;
+    unsigned step = menu_row_step(menu);
     if (tap && touch.pos.x >= 20 && touch.pos.x < (scrollbar ? MENU_SCROLL_X : 460) &&
         touch.pos.y >= MENU_ROW_TOP && touch.pos.y < MENU_ROW_TOP+count*step && touch.pos.y < MENU_ROW_TOP+MENU_ROWS*step) {
         unsigned row = (touch.pos.y - MENU_ROW_TOP)/step;
@@ -366,8 +397,9 @@ enum MenuAction menu_input(struct Menu *menu, KeyMask presses, struct Touch touc
     }
     case MENU_ROMS: return MENU_ROM_SELECTED;
     case MENU_DISPLAY:
-        if (!row) menu->settings.display = (menu->settings.display+1) % DISPLAY_MODES;
-        else menu->settings.refresh = (menu->settings.refresh+1) % REFRESH_MODES;
+        if (row == SCALE_ROW) menu->settings.display = (menu->settings.display+1) % DISPLAY_MODES;
+        else if (row == REFRESH_ROW) menu->settings.refresh = (menu->settings.refresh+1) % REFRESH_MODES;
+        else menu->settings.options ^= row == PEN_CHECK_ROW ? OPT_PEN_CHECK : OPT_DEBUG;
         settings_changed(menu);
         break;
     case MENU_KEYS:
