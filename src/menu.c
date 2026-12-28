@@ -1,0 +1,235 @@
+#include "menu.h"
+
+enum { SETTINGS_VERSION = 1 };
+static const char *const physical_names[PHYSICAL_KEYS] = {
+    "UP", "DOWN", "LEFT", "RIGHT", "ENTER", "Z", "X", "BACKSPACE", "ONSEI", "BACK",
+    "Q", "W", "E", "A", "C", "U", "Y", "O",
+    "M", "N", "B", "V", "SHIFT", "PAGE UP", "SPACE", "MINUS",
+    "I", "P", "T", "R", "L", "K"
+};
+static const char *const main_items[] = {
+    "RESUME", "ROM LIBRARY", "DISPLAY", "KEY MAPPING", "SAVE STATE", "LOAD STATE", "RESET"
+};
+static const char *const key_items[] = {
+    "UP", "DOWN", "LEFT", "RIGHT", "RED BUTTON", "PREVIOUS PAGE", "NEXT PAGE",
+    "RESET", "SOUND", "RESTORE DEFAULTS"
+};
+static const char *const scales[] = {"4 / 3", "1 / 1", "ZOOM"};
+
+static void defaults(struct Settings *settings)
+{
+    *settings = (struct Settings){.version = SETTINGS_VERSION};
+    for (unsigned i = 0; i < GAME_KEYS; ++i) settings->binding[i] = i;
+}
+
+static bool valid(const struct Settings *settings)
+{
+    if (settings->version != SETTINGS_VERSION || settings->display >= DISPLAY_MODES ||
+        settings->refresh >= REFRESH_MODES) return false;
+    unsigned used = KEY_MENU;
+    for (unsigned i = 0; i < GAME_KEYS; ++i) {
+        unsigned key = settings->binding[i];
+        if (key >= PHYSICAL_KEYS || (used & (1u << key))) return false;
+        used |= 1u << key;
+    }
+    return true;
+}
+
+void menu_init(struct Menu *menu)
+{
+    menu->card_readable = storage_mount();
+    defaults(&menu->settings);
+    struct Settings saved;
+    if (storage_load(0, 0, 0, &saved, sizeof saved) && valid(&saved))
+        menu->settings = saved;
+}
+
+static void settings_changed(struct Menu *menu)
+{
+    menu->status = !storage_ready() ? "APPLIED FOR THIS SESSION" :
+        storage_save(0, 0, 0, &menu->settings, sizeof menu->settings) ?
+        "SETTINGS SAVED" : "APPLIED / SD WRITE FAILED";
+}
+
+void menu_open(struct Menu *menu, bool running, bool touch_down)
+{
+    menu->screen = MENU_HOME;
+    menu->selected = menu->first = 0;
+    menu->waiting = false;
+    menu->touch_down = touch_down;
+    menu->running = running;
+    menu->status = NULL;
+}
+
+unsigned game_keys(const struct Settings *settings, unsigned physical)
+{
+    unsigned keys = 0;
+    for (unsigned i = 0; i < GAME_KEYS; ++i)
+        keys |= ((physical >> settings->binding[i]) & 1u) << i;
+    return keys;
+}
+
+unsigned menu_count(const struct Menu *menu)
+{
+    switch (menu->screen) {
+    case MENU_HOME: return sizeof main_items / sizeof *main_items;
+    case MENU_ROMS: return menu->library.count;
+    case MENU_DISPLAY: return 2;
+    case MENU_KEYS: return GAME_KEYS + 1;
+    case MENU_SAVE: case MENU_LOAD: return STATE_SLOTS;
+    case MENU_RESET: return 2;
+    }
+    return 0;
+}
+
+const char *menu_title(const struct Menu *menu)
+{
+    static const char *const titles[] = {
+        "PAUSE", "ROM LIBRARY", "DISPLAY", "KEY MAPPING", "SAVE STATE", "LOAD STATE", "RESET GAME"
+    };
+    return titles[menu->screen];
+}
+
+const char *menu_label(const struct Menu *menu, unsigned row)
+{
+    static const char *const slots[] = {"SLOT 1", "SLOT 2", "SLOT 3"};
+    switch (menu->screen) {
+    case MENU_HOME: return main_items[row];
+    case MENU_ROMS: return menu->library.roms[row].name;
+    case MENU_DISPLAY: return row ? "LCD REFRESH" : "GAME SCALE";
+    case MENU_KEYS: return key_items[row];
+    case MENU_SAVE: case MENU_LOAD: return slots[row];
+    case MENU_RESET: return row ? "RESET CARTRIDGE" : "CANCEL";
+    }
+    return "";
+}
+
+const char *menu_value(const struct Menu *menu, unsigned row)
+{
+    if (menu->screen == MENU_DISPLAY)
+        return row ? (menu->settings.refresh == REFRESH_FULL ? "FULL" : "AUTO") :
+            scales[menu->settings.display];
+    if (menu->screen == MENU_KEYS && row < GAME_KEYS)
+        return menu->waiting && row == menu->selected ? "PRESS KEY" :
+            physical_names[menu->settings.binding[row]];
+    return NULL;
+}
+
+static void select_screen(struct Menu *menu, enum MenuScreen screen)
+{
+    menu->screen = screen;
+    menu->selected = menu->first = 0;
+    menu->status = NULL;
+    if (screen == MENU_ROMS) {
+        if (!menu->card_readable || !storage_library(&menu->library)) {
+            menu->library.count = 0;
+            menu->status = "SD CARD UNAVAILABLE";
+        } else if (!menu->library.count) {
+            menu->status = "ADD BIN OR PCO FILES TO ROMS";
+        } else if (menu->library.more) {
+            menu->status = "FIRST 48 ROMS";
+        }
+    }
+    if ((screen == MENU_SAVE || screen == MENU_LOAD) && !storage_ready())
+        menu->status = "SAVE PARTITION UNAVAILABLE";
+    if (screen == MENU_RESET) menu->status = "CURRENT PROGRESS WILL BE LOST";
+}
+
+static void rebind(struct Menu *menu, unsigned key)
+{
+    unsigned selected = menu->selected;
+    unsigned old = menu->settings.binding[selected];
+    for (unsigned i = 0; i < GAME_KEYS; ++i) {
+        if (menu->settings.binding[i] == key) menu->settings.binding[i] = old;
+    }
+    menu->settings.binding[selected] = key;
+    menu->waiting = false;
+    if (old != key) settings_changed(menu);
+    else menu->status = NULL;
+}
+
+enum MenuAction menu_input(struct Menu *menu, unsigned presses, struct Touch touch)
+{
+    bool tap = touch.down && !menu->touch_down;
+    menu->touch_down = touch.down;
+    if ((presses & KEY_MENU) || (tap && menu->screen != MENU_HOME &&
+                                touch.pos.y >= 772 && touch.pos.x < 178)) {
+        if (menu->waiting) {
+            menu->waiting = false;
+            menu->status = NULL;
+        } else if (menu->screen == MENU_HOME) {
+            return MENU_RESUME;
+        } else {
+            select_screen(menu, MENU_HOME);
+        }
+        return MENU_STAY;
+    }
+    if (menu->waiting) {
+        if (presses) rebind(menu, __builtin_ctz(presses));
+        return MENU_STAY;
+    }
+
+    unsigned count = menu_count(menu);
+    if (!count) return MENU_STAY;
+    bool choose = (presses & KEY_RED) != 0;
+    unsigned step = menu->screen == MENU_HOME ? MENU_HOME_STEP : MENU_ROW_STEP;
+    if (tap && touch.pos.x >= 20 && touch.pos.x < 460 &&
+        touch.pos.y >= MENU_ROW_TOP && touch.pos.y < MENU_ROW_TOP+count*step && touch.pos.y < MENU_ROW_TOP+MENU_ROWS*step) {
+        unsigned row = (touch.pos.y - MENU_ROW_TOP)/step;
+        if (menu->first + row < count) {
+            menu->selected = menu->first + row;
+            choose = true;
+        }
+    }
+    bool prev = tap && touch.pos.y >= 772 && touch.pos.x >= 178 && touch.pos.x < 319;
+    bool next = tap && touch.pos.y >= 772 && touch.pos.x >= 319;
+    if ((presses & KEY_UP) && menu->selected) --menu->selected;
+    if ((presses & KEY_DOWN) && menu->selected+1 < count) ++menu->selected;
+    if (menu->screen == MENU_ROMS) {
+        if (prev || (presses & KEY_LEFT))
+            menu->selected = menu->first >= MENU_ROWS ? menu->first-MENU_ROWS : 0;
+        if ((next || (presses & KEY_RIGHT)) && menu->first+MENU_ROWS < count)
+            menu->selected = menu->first+MENU_ROWS;
+    }
+    menu->first = menu->selected / MENU_ROWS * MENU_ROWS;
+    if (!choose) return MENU_STAY;
+
+    unsigned row = menu->selected;
+    switch (menu->screen) {
+    case MENU_HOME: {
+        if (!row) return MENU_RESUME;
+        static const enum MenuScreen target[] = {
+            MENU_HOME, MENU_ROMS, MENU_DISPLAY, MENU_KEYS, MENU_SAVE, MENU_LOAD, MENU_RESET
+        };
+        if (row >= 4 && !menu->running) menu->status = "LOAD A CARTRIDGE FIRST";
+        else select_screen(menu, target[row]);
+        break;
+    }
+    case MENU_ROMS: return MENU_ROM_SELECTED;
+    case MENU_DISPLAY:
+        if (!row) menu->settings.display = (menu->settings.display+1) % DISPLAY_MODES;
+        else menu->settings.refresh = (menu->settings.refresh+1) % REFRESH_MODES;
+        settings_changed(menu);
+        break;
+    case MENU_KEYS:
+        if (row == GAME_KEYS) {
+            for (unsigned i = 0; i < GAME_KEYS; ++i) menu->settings.binding[i] = i;
+            settings_changed(menu);
+        } else {
+            menu->waiting = true;
+            menu->status = "PRESS A KEY / BACK TO CANCEL";
+        }
+        break;
+    case MENU_SAVE:
+        if (storage_ready()) return MENU_SAVE_SLOT;
+        break;
+    case MENU_LOAD:
+        if (storage_ready()) return MENU_LOAD_SLOT;
+        break;
+    case MENU_RESET:
+        if (row) return MENU_RESET_GAME;
+        select_screen(menu, MENU_HOME);
+        break;
+    }
+    return MENU_STAY;
+}

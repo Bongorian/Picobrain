@@ -53,7 +53,7 @@ def device_tree(model, boot):
     return header + reserve + tree + names
 
 
-def run(nm, boot=None, mode="demo", model=5, force_full=False, lcd_fault=False, pal=False):
+def run(nm, boot=None, mode="demo", model=5, force_full=False, lcd_fault=False, pal=False, scenario=None):
     image = Path("build/brain.zImage").read_bytes()
     assert struct.unpack_from("<III", image, 36) == (0x016f2818, BASE, BASE+len(image))
     addresses = {}
@@ -70,7 +70,7 @@ def run(nm, boot=None, mode="demo", model=5, force_full=False, lcd_fault=False, 
         story = story[:region] + b"E" + story[region+1:]
     cpu = Uc(UC_ARCH_ARM, UC_MODE_ARM)
     cpu.ctl_set_cpu_model(UC_CPU_ARM_926)
-    cpu.mem_map(BASE, 0x2000000)
+    cpu.mem_map(BASE, 0x3000000 if scenario else 0x2000000)
     cpu.mem_map(DTB, 0x10000)
     cpu.mem_map(0x80000000, 0x100000)
     cpu.mem_write(BASE, image)
@@ -91,6 +91,9 @@ def run(nm, boot=None, mode="demo", model=5, force_full=False, lcd_fault=False, 
     def setreg(addr, value):
         cpu.mem_write(addr, struct.pack("<I", value))
 
+    if scenario:
+        scenario.attach(cpu, addresses, reg, setreg, story)
+
     elapsed = 0
     frames = []
     panel = bytearray(FULL_BYTES)
@@ -110,6 +113,7 @@ def run(nm, boot=None, mode="demo", model=5, force_full=False, lcd_fault=False, 
     # The held X key advances exactly once. Then exercise a drag across
     # both independently touch-sensitive surfaces with a release in between.
     def input_state():
+        if scenario: return False, False, scenario.touch
         n = len(frames)
         key_x = 4 <= n < 8 or 19 <= n < 22
         red = 9 <= n < 19
@@ -128,7 +132,7 @@ def run(nm, boot=None, mode="demo", model=5, force_full=False, lcd_fault=False, 
                 rows |= 1 << 2
             if red and reg(PIN + 0x720) & (1 << 20) and reg(PIN + 0xb20) & (1 << 20):
                 rows |= 1
-            setreg(address, rows)
+            setreg(address, rows | (scenario.rows() if scenario else 0))
         elif address == ADC + 0x40:
             setreg(address, int(input_state()[2] is not None))
 
@@ -176,6 +180,9 @@ def run(nm, boot=None, mode="demo", model=5, force_full=False, lcd_fault=False, 
                 start = ((top+y)*W+left)*2
                 panel[start:start+width*2] = raw[y*width*2:(y+1)*width*2]
             lcd_windows.append(region)
+            if scenario:
+                scenario.lcd(panel, region)
+                return
             if len(full_frames) < 2:
                 assert len(raw) == FULL_BYTES
                 full_frames.append(bytes(panel))
@@ -203,6 +210,10 @@ def run(nm, boot=None, mode="demo", model=5, force_full=False, lcd_fault=False, 
     def receive_pcm(_cpu, _address, _size, _data):
         source = cpu.reg_read(UC_ARM_REG_R0)
         samples = cpu.reg_read(UC_ARM_REG_R1)
+        if scenario:
+            assert samples in (735, 882)
+            scenario.audio_lengths.add(samples)
+            return
         assert samples == (882 if pal else 735)
         if any(cpu.mem_read(source, samples * 2)):
             channel = "psg" if input_state()[1] else "adpcm"
@@ -219,7 +230,11 @@ def run(nm, boot=None, mode="demo", model=5, force_full=False, lcd_fault=False, 
         if name in addresses:
             cpu.hook_add(UC_HOOK_CODE, unexpected_fm_init, name,
                          begin=addresses[name], end=addresses[name])
-    cpu.emu_start(BASE, 0, count=190_000_000 if running else 10_000_000)
+    cpu.emu_start(BASE, 0, count=450_000_000 if scenario else
+                  190_000_000 if running else 10_000_000)
+    if scenario:
+        scenario.verify()
+        return
     if model != 5:
         assert not lcd_windows
         return

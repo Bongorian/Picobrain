@@ -1,6 +1,7 @@
 #pragma once
 #include "bootstrap.h"
 #include "emulator.h"
+#include "menu.h"
 
 enum { TV_X = 40, TV_Y = 12, TV_W = 400, TV_H = 300, CURSOR_RADIUS = 12 };
 enum { CURSOR_SIDE = 2 * CURSOR_RADIUS + 1 };
@@ -10,12 +11,22 @@ struct Cursor {
     uint16_t under[CURSOR_SIDE * CURSOR_SIDE];
 };
 
-extern const struct Rect view_screen, view_tv, view_spread, view_sound;
+struct MenuView {
+    const char *title, *cartridge, *status;
+    const char *labels[MENU_ROWS], *values[MENU_ROWS];
+    unsigned count, selected;
+    bool root, prev, next;
+};
+
+extern const struct Rect view_screen, view_tv, view_spread, view_sound, view_menu_button;
+void view_menu(uint16_t *fb, const struct MenuView *menu);
 void view_boot(uint16_t *fb);
 void view_background(uint16_t *fb, enum LaunchMode mode);
 void view_book(uint16_t *fb, const uint16_t *page, unsigned number);
 void view_pad(uint16_t *fb);
 void view_video(uint16_t *out, unsigned stride, const struct Video *source);
+void view_video_scaled(uint16_t *out, unsigned stride, const struct Video *source,
+                       enum DisplayMode mode);
 struct Rect view_cursor_clear(uint16_t *fb, struct Cursor *cursor);
 void view_cursor_draw(uint16_t *fb, struct Cursor *cursor, struct Point p, enum Surface surface);
 void view_audio(uint16_t *fb, bool audible);

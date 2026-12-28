@@ -2,23 +2,58 @@
 #include "bootstrap.h"
 #include "emulator.h"
 #include "view.h"
+#include <string.h>
 
 static uint16_t framebuffer[LCD_W * LCD_H] __attribute__((aligned(64)));
 static uint16_t video_window[TV_W * TV_H] __attribute__((aligned(64)));
 static struct Story story;
 static struct Contact contact;
 static struct Cursor cursor;
-static bool video_painted;
+static bool video_painted, menu_visible, lcd_fallback;
+static struct Menu menu;
+static bool rom_identified;
+static uint32_t rom_crc;
+static char rom_name[sizeof ((struct RomEntry *)0)->name];
+
+static void identify_rom(void)
+{
+    if (rom_identified) return;
+    rom_crc = data_crc(story.rom, story.rom_size);
+    rom_identified = true;
+}
+
+static void menu_draw(void)
+{
+    struct MenuView view = {
+        .title = menu_title(&menu), .cartridge = menu.cartridge, .status = menu.status,
+        .selected = menu.selected-menu.first, .root = menu.screen == MENU_HOME,
+        .prev = menu.first > 0
+    };
+    unsigned count = menu_count(&menu);
+    view.next = count > menu.first+MENU_ROWS;
+    for (unsigned i = menu.first; i < count && view.count < MENU_ROWS; ++i) {
+        view.labels[view.count] = menu_label(&menu, i);
+        view.values[view.count++] = menu_value(&menu, i);
+    }
+    view_menu(framebuffer, &view);
+}
+
+static bool inside(struct Rect r, struct Point point)
+{
+    return point.x >= r.x && point.x < r.x+r.w &&
+           point.y >= r.y && point.y < r.y+r.h;
+}
 
 static void paint_tv_in_frame(void)
 {
-    view_video(framebuffer + landscape_index(TV_X+TV_W-1, TV_Y), LCD_W, &video);
+    view_video_scaled(framebuffer + landscape_index(TV_X+TV_W-1, TV_Y), LCD_W,
+                      &video, menu.settings.display);
 }
 
 static bool recover_lcd(bool *full_refresh)
 {
-    *full_refresh = true;
-    if (video_painted) paint_tv_in_frame();
+    *full_refresh = lcd_fallback = true;
+    if (video_painted && !menu_visible) paint_tv_in_frame();
     return lcd_init() && lcd_present(framebuffer, view_screen);
 }
 
@@ -42,52 +77,153 @@ void brain_main(unsigned zero, unsigned mach, uintptr_t dt)
     struct Launch launch = bootstrap(&story);
     bool running = launch.mode >= LAUNCH_DEMO;
     keys_init();
+    menu_init(&menu);
+    menu.cartridge = launch.mode == LAUNCH_STORY ? "STORY.BIN" :
+                     running ? "DIAGNOSTIC DEMO" : NULL;
+    const bool forced_full = launch.full_refresh;
+    launch.full_refresh = forced_full || menu.settings.refresh == REFRESH_FULL;
     if (!wait_clear(LCDIF, 1, 100000)) return;
     view_background(framebuffer, launch.mode);
     view_book(framebuffer, story.pages[0], 0);
     view_pad(framebuffer);
     if (!present(view_screen, &launch.full_refresh)) return;
 
-    unsigned page = 0, shown_page = 0, keys = 0, previous_raw = 0, carry = 0;
-    bool shown_audio = false, pending_frame = false;
+    unsigned page = 0, shown_page = 0, physical = 0, previous_raw = 0, carry = 0;
+    unsigned keys = 0;
+    bool shown_audio = false, pending_frame = false, resume_sound = false;
+    bool suppress_keys = false, suppress_touch = false, touch_was_down = false;
     enum Surface shown_surface = SURFACE_NONE;
     struct Point shown_point = {0};
     uint32_t next_scan = now_us(), next_frame = next_scan, next_video = next_scan;
     uint32_t next_ui = next_scan;
-    const unsigned fps = running ? emulator_fps() : 60;
-    const unsigned frame_us = 1000000 / fps;
+    unsigned fps = running ? emulator_fps() : 60;
+    unsigned frame_us = 1000000 / fps;
     for (;;) {
         audio_service();
         bool audible = audio_active();
         uint32_t now = now_us();
         struct Touch touch = touch_read(&story, now);
-        struct Pen pen = story_pen(&contact, touch);
+        unsigned presses = 0;
         if ((int32_t)(now - next_scan) >= 0) {
             unsigned raw = keys_read();
             next_scan = now + 5000;
-            if (raw == previous_raw) {
-                unsigned presses = raw & ~keys;
-                keys = raw;
-                page = page_move(page, presses);
-                if (running && (presses & KEY_RESET)) {
-                    emulator_reset();
-                    page = 0;
-                }
-                if (running && (presses & KEY_SOUND)) {
-                    if (audible) audio_stop();
-                    else audio_start();
-                    audible = audio_active();
-                    next_frame = now = now_us();
-                }
+            if (raw == previous_raw && raw != physical) {
+                presses = raw & ~physical;
+                physical = raw;
+                if (!menu_visible) keys = game_keys(&menu.settings, physical);
             }
             previous_raw = raw;
+        }
+        if (suppress_keys && !physical) suppress_keys = false;
+        if (suppress_touch && !touch.down) suppress_touch = false;
+
+        bool tap_menu = touch.down && !touch_was_down && inside(view_menu_button, touch.pos);
+        touch_was_down = touch.down;
+        if (!menu_visible && ((presses & KEY_MENU) || tap_menu)) {
+            resume_sound = audible;
+            if (audible) audio_stop();
+            menu_visible = true;
+            menu_open(&menu, running, touch.down);
+            menu_draw();
+            if (!present(view_screen, &launch.full_refresh)) return;
+            continue;
+        }
+        if (menu_visible) {
+            bool changed = presses || touch.down != menu.touch_down;
+            enum MenuAction action = menu_input(&menu, presses, touch);
+            if (action == MENU_ROM_SELECTED || action == MENU_SAVE_SLOT || action == MENU_LOAD_SLOT) {
+                menu.status = action == MENU_SAVE_SLOT ? "SAVING STATE" :
+                    action == MENU_LOAD_SLOT ? "READING STATE" : "READING ROM";
+                menu_draw();
+                if (!present(view_screen, &launch.full_refresh)) return;
+            }
+            if (action == MENU_ROM_SELECTED) {
+                const struct RomEntry *entry = &menu.library.roms[menu.selected];
+                struct Story candidate;
+                if (storage_rom(entry, &candidate) && emulator_load(candidate.rom, candidate.rom_size)) {
+                    story = candidate;
+                    storage_keep_rom();
+                    memcpy(rom_name, entry->name, sizeof rom_name);
+                    menu.cartridge = rom_name;
+                    launch.mode = LAUNCH_STORY;
+                    rom_identified = false;
+                    running = true;
+                    page = 0;
+                    video_painted = false;
+                    action = MENU_RESUME;
+                } else {
+                    menu.status = "COULD NOT LOAD ROM";
+                }
+            }
+            if (action == MENU_SAVE_SLOT || action == MENU_LOAD_SLOT) {
+                unsigned slot = menu.selected+1;
+                identify_rom();
+                if (action == MENU_SAVE_SLOT) {
+                    menu.status = emulator_save(slot, rom_crc, story.rom_size, page) ?
+                        "STATE SAVED" : "STATE WRITE FAILED";
+                } else if (emulator_restore(slot, rom_crc, story.rom_size, &page)) {
+                    video_painted = false;
+                    action = MENU_RESUME;
+                } else {
+                    menu.status = "NO VALID STATE FOR THIS ROM";
+                }
+            }
+            if (action == MENU_RESET_GAME) {
+                emulator_reset();
+                page = 0;
+                video_painted = false;
+                action = MENU_RESUME;
+            }
+            if (action == MENU_RESUME) {
+                menu_visible = false;
+                suppress_keys = physical != 0;
+                keys = 0;
+                suppress_touch = touch.down;
+                if (resume_sound) audio_start();
+                shown_audio = audio_active();
+                launch.full_refresh = forced_full || lcd_fallback || menu.settings.refresh == REFRESH_FULL;
+                fps = running ? emulator_fps() : 60;
+                frame_us = 1000000 / fps;
+                carry = 0;
+                pending_frame = false;
+                contact = (struct Contact){0};
+                cursor.area = (struct Rect){0};
+                shown_surface = SURFACE_NONE;
+                shown_page = page;
+                view_background(framebuffer, launch.mode);
+                view_book(framebuffer, story.pages[page], page);
+                view_pad(framebuffer);
+                view_audio(framebuffer, shown_audio);
+                if (video_painted) paint_tv_in_frame();
+                if (!present(view_screen, &launch.full_refresh)) return;
+                next_frame = next_video = next_ui = now_us();
+            } else if (changed) {
+                menu_draw();
+                if (!present(view_screen, &launch.full_refresh)) return;
+            }
+            continue;
+        }
+
+        if (suppress_touch) touch.down = false;
+        struct Pen pen = story_pen(&contact, touch);
+        unsigned actions = suppress_keys || !presses ? 0 : game_keys(&menu.settings, presses);
+        page = page_move(page, actions);
+        if (running && (actions & KEY_RESET)) {
+            emulator_reset();
+            page = 0;
+        }
+        if (running && (actions & KEY_SOUND)) {
+            if (audible) audio_stop();
+            else audio_start();
+            audible = audio_active();
+            next_frame = now = now_us();
         }
 
         int32_t lag = now - next_frame;
         if (running && lag >= 0) {
             bool draw = !pending_frame && (int32_t)(now - next_video) >= 0 &&
                         (unsigned)lag < frame_us;
-            emulator_frame(keys, page, pen, draw);
+            emulator_frame(suppress_keys ? 0 : keys, page, pen, draw);
             pending_frame |= draw;
             next_frame += frame_us;
             carry += 1000000 % fps;
@@ -127,7 +263,7 @@ void brain_main(unsigned zero, unsigned mach, uintptr_t dt)
             video_painted = true;
             next_video = now + (launch.full_refresh ? 33333 : frame_us);
             if (!launch.full_refresh) {
-                view_video(video_window, TV_H, &video);
+                view_video_scaled(video_window, TV_H, &video, menu.settings.display);
                 if (!lcd_present_packed(video_window, view_tv) && !recover_lcd(&launch.full_refresh))
                     return;
                 continue;

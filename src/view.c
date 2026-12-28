@@ -11,6 +11,7 @@ const struct Rect view_screen = {0, 0, PORTRAIT_W, PORTRAIT_H};
 const struct Rect view_tv = {TV_X, TV_Y, TV_W, TV_H};
 const struct Rect view_spread = {BOOK_X-2, 316, BOOK_W+4, BOOK_Y+BOOK_H+4-316};
 const struct Rect view_sound = {338, 594, 128, 19};
+const struct Rect view_menu_button = {281, 315, 86, 19};
 extern const uint16_t boot_mark[128][128];
 
 static void box(uint16_t *fb, unsigned x, unsigned y, unsigned w, unsigned h, uint16_t color)
@@ -57,13 +58,22 @@ static const uint8_t glyphs[][5] = {
 static void label(uint16_t *fb, unsigned x, unsigned y, const char *s, uint16_t color, unsigned size)
 {
     static const uint8_t dot[] = {0,0,0x60,0x60,0};
+    static const uint8_t question[] = {2,1,0x51,9,6};
+    static const uint8_t dash[] = {8,8,8,8,8};
+    static const uint8_t underscore[] = {64,64,64,64,64};
+    static const uint8_t tilde[] = {8,4,8,16,8};
     static const uint8_t slash[] = {0x60,0x18,0x06,1,0};
     for (; *s; ++s, x += 6 * size) {
         const uint8_t *g;
         if (*s >= '0' && *s <= '9') g = glyphs[*s - '0'];
         else if (*s >= 'A' && *s <= 'Z') g = glyphs[*s - 'A' + 10];
         else if (*s == '.') g = dot;
+        else if (*s >= 'a' && *s <= 'z') g = glyphs[*s - 'a' + 10];
         else if (*s == '/') g = slash;
+        else if (*s == '-') g = dash;
+        else if (*s == '_') g = underscore;
+        else if (*s == '~') g = tilde;
+        else if (*s != ' ') g = question;
         else continue;
         for (unsigned i = 0; i < 5; ++i)
             for (unsigned j = 0; j < 7; ++j)
@@ -97,8 +107,8 @@ void view_background(uint16_t *fb, enum LaunchMode mode)
     box(fb, TV_X, TV_Y, TV_W, TV_H, INK);
     if (mode < LAUNCH_DEMO) {
         centered(fb, 105, mode == LAUNCH_INVALID ? "CARTRIDGE ERROR" : "INSERT CARTRIDGE", TEXT, 3);
-        centered(fb, 153, mode == LAUNCH_INVALID ? "CHECK STORY.BIN" : "COPY STORY.BIN TO SD", SUBTLE, 2);
-        centered(fb, 178, "THEN RESTART", SUBTLE, 2);
+        centered(fb, 153, "OPEN THE ROM LIBRARY", SUBTLE, 2);
+        centered(fb, 178, "PRESS BACK OR TAP MENU", SUBTLE, 2);
     }
     label(fb, PAD_X, 597, "PEN TABLET", TEXT, 2);
     view_audio(fb, false);
@@ -112,7 +122,8 @@ void view_book(uint16_t *fb, const uint16_t *page, unsigned number)
     const char count[] = {'0',(char)('0'+number),' ','/',' ','0','6',0};
     box(fb, view_spread.x, 316, view_spread.w, BOOK_Y-316, CASE);
     label(fb, BOOK_X, 318, "STORYBOOK", TEXT, 2);
-    label(fb, 302, 318, "Z X", SUBTLE, 2);
+    box(fb, view_menu_button.x, 316, view_menu_button.w, 18, SURFACE);
+    label(fb, 301, 318, "MENU", ACCENT, 2);
     label(fb, 379, 318, count, ACCENT, 2);
     box(fb, BOOK_X-2, BOOK_Y, BOOK_W+4, BOOK_H+4, RIM);
     box(fb, BOOK_X+1, BOOK_Y+BOOK_H, BOOK_W-2, 3, PAPER_EDGE);
@@ -179,18 +190,36 @@ void view_cursor_draw(uint16_t *fb, struct Cursor *cursor, struct Point p, enum 
     }
 }
 
-void view_video(uint16_t *out, unsigned stride, const struct Video *v)
+void view_video_scaled(uint16_t *out, unsigned stride, const struct Video *v,
+                       enum DisplayMode mode)
 {
-    /* Cache the nearest-neighbour coordinate map and consume four adjacent
-       source samples per row. Rotated LCD rows remain contiguous writes. */
-    static unsigned ax, ay, aw, ah;
+    /* Rotated LCD rows remain contiguous writes. Rebuild the mapping when
+       the cartridge changes resolution or a display setting changes. */
+    static unsigned ax, ay, aw, ah, left, top, width, height;
+    static enum DisplayMode previous;
     static uint16_t source_x[TV_W], source_y[TV_H];
-    if (ax != v->x || ay != v->y || aw != v->w || ah != v->h) {
+    if (!v->w || !v->h) return;
+    if (ax != v->x || ay != v->y || aw != v->w || ah != v->h || previous != mode) {
         ax = v->x; ay = v->y; aw = v->w; ah = v->h;
-        for (unsigned x = 0; x < TV_W; ++x)
-            source_x[x] = ax + (TV_W-1-x) * aw / TV_W;
-        for (unsigned y = 0; y < TV_H; ++y)
-            source_y[y] = ay + y * ah / TV_H;
+        previous = mode;
+        width = mode == DISPLAY_NATIVE ? aw : TV_W;
+        height = mode == DISPLAY_NATIVE ? ah : TV_H;
+        left = (TV_W-width)/2;
+        top = (TV_H-height)/2;
+        unsigned crop_x = mode == DISPLAY_ZOOM ? aw/20 : 0;
+        unsigned crop_y = mode == DISPLAY_ZOOM ? ah/20 : 0;
+        for (unsigned x = 0; x < width; ++x)
+            source_x[x] = ax + crop_x + (width-1-x)*(aw-2*crop_x)/width;
+        for (unsigned y = 0; y < height; ++y)
+            source_y[y] = ay + crop_y + y*(ah-2*crop_y)/height;
+    }
+    if (mode == DISPLAY_NATIVE) {
+        for (unsigned x = 0; x < TV_W; ++x, out += stride) {
+            for (unsigned y = 0; y < TV_H; ++y)
+                out[y] = x >= left && x < left+width && y >= top && y < top+height ?
+                    v->pixels[source_y[y-top]][source_x[x-left]] : INK;
+        }
+        return;
     }
     for (unsigned x = 0; x < TV_W; x += 4, out += 4*stride) {
         unsigned a = source_x[x], b = source_x[x+1], c = source_x[x+2], d = source_x[x+3];
@@ -201,6 +230,47 @@ void view_video(uint16_t *out, unsigned stride, const struct Video *v)
             out[2*stride+y] = row[c];
             out[3*stride+y] = row[d];
         }
+    }
+}
+
+void view_video(uint16_t *out, unsigned stride, const struct Video *v)
+{
+    view_video_scaled(out, stride, v, DISPLAY_FIT);
+}
+
+void view_menu(uint16_t *fb, const struct MenuView *menu)
+{
+    box(fb, 0, 0, PORTRAIT_W, PORTRAIT_H, CASE);
+    image(fb, &boot_mark[0][0], 14, 0, 128, 128);
+    label(fb, 157, 30, "PICOBRAIN", ACCENT, 2);
+    label(fb, 157, 57, menu->title, TEXT, 3);
+    if (menu->cartridge) label(fb, 157, 93, menu->cartridge, SUBTLE, 2);
+    unsigned step = menu->root ? MENU_HOME_STEP : MENU_ROW_STEP;
+    for (unsigned i = 0; i < menu->count; ++i) {
+        unsigned y = MENU_ROW_TOP + i*step;
+        bool selected = i == menu->selected;
+        unsigned height = step-6;
+        unsigned text_y = y + (height-14)/2;
+        box(fb, 20, y, 440, height, selected ? RIM : SURFACE);
+        if (selected) box(fb, 20, y, 4, height, ACCENT);
+        label(fb, 36, text_y, menu->labels[i], TEXT, 2);
+        if (menu->values[i]) label(fb, 314, text_y, menu->values[i], ACCENT, 2);
+    }
+    if (menu->status) {
+        box(fb, 20, 688, 440, 46, INK);
+        label(fb, 36, 704, menu->status, ACCENT, 2);
+    }
+    if (!menu->root) {
+        box(fb, 20, 774, 150, 54, RIM);
+        label(fb, 39, 794, "BACK", TEXT, 2);
+    }
+    if (menu->prev) {
+        box(fb, 182, 774, 127, 54, SURFACE);
+        label(fb, 218, 794, "PREV", ACCENT, 2);
+    }
+    if (menu->next) {
+        box(fb, 321, 774, 139, 54, SURFACE);
+        label(fb, 365, 794, "NEXT", ACCENT, 2);
     }
 }
 

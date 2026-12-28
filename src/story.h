@@ -12,8 +12,10 @@ enum {
 
 enum Key {
     KEY_UP = 1, KEY_DOWN = 2, KEY_LEFT = 4, KEY_RIGHT = 8, KEY_RED = 16,
-    KEY_PREV = 32, KEY_NEXT = 64, KEY_RESET = 128, KEY_SOUND = 256,
+    KEY_PREV = 32, KEY_NEXT = 64, KEY_RESET = 128, KEY_SOUND = 256, KEY_MENU = 512,
 };
+
+enum { GAME_KEYS = 9, PHYSICAL_KEYS = 32 };
 
 struct Point { unsigned x, y; };
 struct Rect { unsigned x, y, w, h; };

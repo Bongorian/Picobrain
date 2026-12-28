@@ -19,6 +19,9 @@ int (*PicoScan32xEnd)(unsigned);
 #include <pico/memory.h>
 
 mcd_state *Pico_mcd;
+/* The shared CPU serializers also reference the Mega CD sub-CPU. */
+struct Cyclone PicoCpuCS68k;
+unsigned int SekCycleCntS68k, SekCycleAimS68k;
 u32 pcd_base_address;
 struct megasd Pico_msd;
 uptr s68k_read16_map[0x1000000 >> M68K_MEM_SHIFT];

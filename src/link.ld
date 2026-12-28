@@ -14,6 +14,6 @@ SECTIONS {
         . += 0x8000;
         stack_top = .;
     }
-    ASSERT(stack_top <= 0x42800000, "firmware overlaps cartridge RAM")
+    ASSERT(stack_top <= 0x42400000, "firmware overlaps heap")
     /DISCARD/ : { *(.ARM.exidx*) *(.ARM.extab*) *(.comment*) }
 }

@@ -1,0 +1,270 @@
+"""Exercise the firmware menu with a removable SDHC model and a fragmented FAT32 ROM."""
+from pathlib import Path
+import struct
+import sys
+
+from unicorn import UC_HOOK_CODE, UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE
+from unicorn.arm_const import UC_ARM_REG_LR, UC_ARM_REG_R0, UC_ARM_REG_R1
+
+from arm import PIN, TV_WINDOW, portrait, picture, run
+
+SSP = 0x80012000
+RUN, PRESENT, EMPTY = 1 << 29, 1 << 29, 1 << 5
+DATA, STATUS, R1 = SSP+0x90, SSP+0x100, SSP+0xa0
+BOOT, SAVE = 2048, 133120
+KEYS = {"U": (3, 3), "D": (4, 2), "L": (4, 3), "R": (4, 1),
+        "E": (4, 0), "B": (4, 4), "X": (6, 2), "C": (6, 3)}
+ZERO = bytes(512)
+
+
+def store_record(data, filename, cluster):
+    data[:11] = filename
+    data[11] = 0x20
+    struct.pack_into("<H", data, 26, cluster)
+    return data
+
+
+def sd_disk(pack, raw=None):
+    disk = {}
+
+    def sector(lba):
+        return disk.setdefault(lba, bytearray(512))
+
+    mbr = sector(0)
+    struct.pack_into("<I", mbr, 440, 0x5049434f)
+    struct.pack_into("<B3xII", mbr, 450, 0x0c, BOOT, 131072)
+    struct.pack_into("<B3xII", mbr, 466, 0xda, SAVE, 2048)
+    mbr[510:512] = b"\x55\xaa"
+    bpb = sector(BOOT)
+    struct.pack_into("<H B H B", bpb, 11, 512, 1, 32, 1)
+    struct.pack_into("<III", bpb, 32, 131072, 1024, 0)
+    struct.pack_into("<I", bpb, 44, 2)
+    bpb[510:512] = mbr[510:512]
+    fat = BOOT+32
+    data = fat+1024
+
+    def chain(clusters):
+        for cluster, following in zip(clusters, clusters[1:] + [0x0fffffff]):
+            struct.pack_into("<I", sector(fat + cluster//128), cluster%128*4, following)
+
+    root = sector(data)
+    root[:11], root[11], root[26] = b"ROMS       ", 16, 3
+    chain([2])
+    chain([3])
+    directory = sector(data+1)
+    if raw is None:
+        raw = bytearray(pack[48:48+struct.unpack_from("<I", pack, 8)[0]])
+        raw[0x120] ^= 1
+    files = [(b"BOOK    BIN", pack), (b"RAW     PCO", raw), (b"BROKEN  BIN", bytes(1024))]
+    next_cluster = 16
+    for i, (name, payload) in enumerate(files):
+        stride = 2
+        clusters = list(range(next_cluster, next_cluster+stride*((len(payload)+511)//512), stride))
+        next_cluster = clusters[-1]+stride
+        entry = store_record(bytearray(32), name, clusters[0])
+        struct.pack_into("<I", entry, 28, len(payload))
+        directory[i*32:(i+1)*32] = entry
+        chain(clusters)
+        for j, cluster in enumerate(clusters):
+            chunk = payload[512*j:512*(j+1)]
+            sector(data+cluster-2)[:len(chunk)] = chunk
+    sector(SAVE)[:8] = b"PBSTORE1"
+    return disk
+
+
+class MenuTrial:
+    def __init__(self, disk, script, writing=True, expected=None):
+        self.disk = disk
+        self.script = iter(script)
+        self.writing = writing
+        self.expected = expected
+        self.step = 0
+        self.key, self.touch = None, None
+        self.clock = 0
+        self.done = False
+        self.page = None
+        self.loads, self.resets, self.writes, self.restores = 0, 0, 0, []
+        self.frames = 0
+        self.audio_lengths = set()
+        self.saved = None
+        self.restore_result = None
+        self.tv = None
+        self.region = None
+
+    def attach(self, cpu, addresses, get, put, _):
+        self.cpu, self.addresses, self.get, self.put = cpu, addresses, get, put
+        put(PIN+0x150, 3 << 10)
+        put(PIN+0xb20, 1 << 21)
+        put(SSP, 1 << 22)
+        put(SSP+0x80, 0x273)
+        put(STATUS, PRESENT | EMPTY)
+        put(R1, 0x800)
+        cpu.hook_add(UC_HOOK_MEM_WRITE, self.sd_control, begin=SSP, end=SSP)
+        cpu.hook_add(UC_HOOK_MEM_READ, self.sd_read, begin=DATA, end=DATA)
+        cpu.hook_add(UC_HOOK_MEM_WRITE, self.sd_write, begin=DATA, end=DATA)
+        self.hook("keys_read", self.advance)
+        self.hook("emulator_frame", self.frame)
+        self.hook("emulator_load", self.load)
+        self.hook("emulator_reset", self.reset)
+        self.hook("emulator_save", self.save_state)
+        self.hook("emulator_restore", self.load_state)
+
+    def hook(self, name, callback):
+        address = self.addresses[name]
+        self.cpu.hook_add(UC_HOOK_CODE, callback, begin=address, end=address)
+
+    def advance(self, cpu, *_):
+        self.clock -= 1
+        if self.clock > 0:
+            return
+        event = next(self.script, False)
+        if event is False:
+            self.done = True
+            cpu.emu_stop()
+            return
+        self.step += 1
+        if callable(event):
+            event(self)
+            event = None
+        self.key = event if isinstance(event, str) else None
+        self.touch = event if isinstance(event, tuple) else None
+        self.clock = 5 if event else 7
+
+    def rows(self):
+        if self.key is None:
+            return 0
+        col, row = KEYS[self.key]
+        mask = 0x100 if col == 6 else 1 << (16+col)
+        bank = 0x20 if col == 6 else 0
+        if self.get(PIN+0x720+bank) & self.get(PIN+0xb20+bank) & mask:
+            return 1 << (row + (row >= 5))
+        return 0
+
+    def sd_control(self, _cpu, _kind, _addr, _size, value, _):
+        assert value & RUN
+        assert self.get(PIN+0xb20) & (1 << 21)
+        assert not self.get(PIN+0x720) & (1 << 21)
+        self.lba = self.get(SSP+0x20)
+        self.word = 0
+        self.command = self.get(SSP+0x10)
+        assert self.command in (17, 24)
+        assert self.get(SSP+0x30) == 512 and self.get(SSP+0x40) == 9
+        assert self.lba < SAVE+2048
+        self.transfer = (bytearray(self.disk.get(self.lba, ZERO)) if self.command == 17
+                         else bytearray(512))
+        self.put(STATUS, PRESENT | 0x0d)
+
+    def sd_read(self, _cpu, _kind, _addr, _size, _value, _):
+        assert self.command == 17
+        self.put(DATA, struct.unpack_from("<I", self.transfer, 4*self.word)[0])
+        self.finish_word()
+
+    def sd_write(self, _cpu, _kind, _addr, _size, value, _):
+        assert self.command == 24 and self.writing and SAVE < self.lba < SAVE+2048
+        struct.pack_into("<I", self.transfer, 4*self.word, value)
+        if self.word == 127:
+            self.disk[self.lba] = self.transfer
+            self.writes += 1
+        self.finish_word()
+
+    def finish_word(self):
+        self.word += 1
+        if self.word == 128:
+            self.put(SSP, self.get(SSP) & ~RUN)
+            self.put(STATUS, PRESENT | EMPTY)
+
+    def core_state(self):
+        def memory(name, length):
+            return bytes(self.cpu.mem_read(self.addresses[name], length))
+
+        psg = self.get(self.addresses["sn76496_regs"])
+        return (memory("PicoMem", 0x22180), memory("PicoCpuCM68k", 0x44),
+                memory("xpcm", 0x34), bytes(self.cpu.mem_read(psg, 28*4)))
+
+    def save_state(self, *_):
+        if self.saved is None:
+            self.saved = self.core_state()
+
+    def load_state(self, cpu, *_):
+        if self.restore_result is None:
+            self.restore_result = cpu.reg_read(UC_ARM_REG_LR)
+            cpu.hook_add(UC_HOOK_CODE, self.state_returned, begin=self.restore_result,
+                         end=self.restore_result)
+
+    def state_returned(self, cpu, *_):
+        success = cpu.reg_read(UC_ARM_REG_R0) == 1
+        self.restores.append(success)
+        if success and self.expected:
+            assert self.core_state() == self.expected, "restored core differs from saved core"
+
+    def frame(self, cpu, *_):
+        self.page = cpu.reg_read(UC_ARM_REG_R1)
+        self.frames += 1
+
+    def load(self, *_):
+        self.loads += 1
+
+    def reset(self, *_):
+        self.resets += 1
+
+    def lcd(self, panel, region):
+        if region == TV_WINDOW or self.page is not None:
+            self.tv = panel
+            self.region = region
+
+    def verify(self):
+        assert self.done, f"menu test timed out at action {self.step} (frames {self.frames}, loads {self.loads}, restores {self.restores})"
+        assert self.frames > 5, self.frames
+
+
+def keys(sequence):
+    return [event for key in sequence for event in (key, None)]
+
+
+def page(value):
+    def check(trial):
+        assert trial.page == value, (trial.step, trial.page, value)
+    return check
+
+
+def screen(trial):
+    assert portrait(trial.tv, 44, 16) == 0x0945, "native scaling did not leave a border"
+    assert portrait(trial.tv, 155, 126) != 0x0945, "native scaling lost game pixels"
+    assert trial.region == (0, 0, 854, 480), "full LCD refresh was not applied"
+
+
+def main(nm, boot):
+    pack = Path("build/DEMO.BIN").read_bytes()
+    disk = sd_disk(pack)
+    first = MenuTrial(disk, [
+        None, (315, 323), None,
+        lambda trial: picture(Path("build/Picobrain-menu.png"), trial.tv),
+        (140, 235), None, "E", None,
+        *keys("BDDEEDEBB"), screen,  # Native scale and full LCD refresh.
+        *keys("BDDDE" + "D"*6 + "ECBB"),  # NEXT PAGE bound to C.
+        *keys("X"), page(0), *keys("C"), page(1),
+        *keys("BDDDDEE"),  # Save page 1.
+        *keys("BBCC"), page(3),
+        *keys("BDDDDEE"),  # Save another generation.
+        *keys("BDDDDDDEDE"), page(0),  # Confirm reset.
+        *keys("BDDDDD" + "EE"), page(3),
+        *keys("BDE" + "DD" + "E"),  # Reject the broken ROM.
+        *keys("UE"), page(0),  # Load the raw ROM.
+        *keys("BDDDDD" + "EE"), page(0),  # Reject a state from the other ROM.
+    ])
+    run(nm, boot, scenario=first)
+    assert first.loads == 4 and first.resets == 1, (first.loads, first.resets)
+    assert first.restores == [True, False], first.restores
+    assert first.writes > 500 and first.saved
+    disk[SAVE+5+321+1][80] ^= 1
+    second = MenuTrial(disk, [
+        None, screen, *keys("X"), page(0), *keys("C"), page(1),
+        *keys("BDDDDD" + "EE"), page(1),  # Earlier bank after reboot.
+    ], writing=False, expected=first.saved)
+    run(nm, boot, scenario=second)
+    assert second.restores == [True]
+    print("ARM926 menu, pen, fragmented ROMs, remapping, reset, and dual-bank SD persistence: OK")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1], sys.argv[2] if len(sys.argv) > 2 else None)

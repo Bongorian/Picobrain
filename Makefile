@@ -88,6 +88,7 @@ check: build/test
 
 emulate: build/brain.zImage build/DEMO.BIN
 	python3 tests/arm.py "$(CROSS_COMPILE)nm" $(if $(EMULATE_BOOT),"$(EMULATE_BOOT)")
+	python3 tests/menu_arm.py "$(CROSS_COMPILE)nm" $(if $(EMULATE_BOOT),"$(EMULATE_BOOT)")
 
 build/test: src/story.c src/view.c src/boot-mark.S tests/story.c src/story.h src/view.h src/bootstrap.h assets/boot-mark.rgb565
 	@mkdir -p $(@D)
