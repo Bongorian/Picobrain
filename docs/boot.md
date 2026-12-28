@@ -56,7 +56,7 @@ LCD更新とRAMキャッシュの過去の比較は[性能計測の記録](perfo
 
 タッチはLRADCの電極切り替えと接触の再確認を非同期で行います。3点補正は、軸の向きと傾きも含めて縦画面の座標に変換します。ROMパック側でタッチ範囲を指定している場合は、その指定を優先します。[binar-yのタッチ実装](https://github.com/Bongorian/binar-y/blob/e4b7bac8710a6005b192d0810872301b653724ae/src/touch.c)
 
-絵本とPADのY座標はそれぞれ `0x2f8〜0x3f3` と `0x1fc〜0x2f7` です。接触中にペンを別の領域へ動かした場合は、いったん離してから触れ直すと新しい面の入力になります。横画面ではゲーム映像の範囲をPADに割り当てます。[PicoDriveの座標範囲](https://github.com/notaz/picodrive/blob/91a378c503e3ae7fa1966b19b55b18f234b98f60/pico/pico/pico.c#L11-L13) · [BlastEmの絵本とPADの変換](https://github.com/libretro/blastem/blob/libretro/genesis.c#L2416-L2429)
+絵本とPADのY座標はそれぞれ `0x2f8〜0x3f3` と `0x1fc〜0x2f7` です。接触中にペンを別の領域へ動かした場合は、いったん離してから触れ直すと新しい面の入力になります。横画面のゲーム中はカートリッジにペンを離した状態を渡します。[PicoDriveの座標範囲](https://github.com/notaz/picodrive/blob/91a378c503e3ae7fa1966b19b55b18f234b98f60/pico/pico/pico.c#L11-L13) · [BlastEmの絵本とPADの変換](https://github.com/libretro/blastem/blob/libretro/genesis.c#L2416-L2429)
 
 ホームキーで横画面に切り替えると、ゲーム映像を縦横2倍で中央に置きます。切り替え時と映像サイズの変更時に黄色い余白を含めて全画面を送ります。通常の横画面更新はゲーム映像の範囲だけを送ります。
 

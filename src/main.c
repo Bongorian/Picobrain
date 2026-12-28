@@ -42,7 +42,8 @@ static struct {
 static void poll_input(uint32_t now)
 {
     struct Touch touch = touch_read(now);
-    if (touch.down) {
+    /* Keep the contact state current for the next orientation or menu. */
+    if (touch.down && (!landscape || menu_visible)) {
         if (input.remap_touch || !input.touch.down ||
             touch.raw_x != input.touch.raw_x || touch.raw_y != input.touch.raw_y) {
             const bool default_story = !story.left && !story.bottom &&
@@ -274,7 +275,7 @@ void brain_main(unsigned zero, unsigned mach, uintptr_t dt)
     uint32_t next_frame = input.next_scan, next_video = next_frame;
     uint32_t next_ui = next_frame;
     unsigned fps = running ? emulator_fps() : 60;
-    unsigned frame_us = 1000000 / fps;
+    unsigned frame_us = 1000000 / fps, frame_remainder = 1000000 % fps;
     for (;;) {
         audio_service();
         bool audible = audio_active();
@@ -322,6 +323,7 @@ void brain_main(unsigned zero, unsigned mach, uintptr_t dt)
             play_notice.kind = NOTICE_NONE;
             play_notice.dirty = false;
             menu_visible = true;
+            input.remap_touch = true;
             menu_open(&menu, running, touch.down);
             menu_commit_volume(&menu);
             menu_draw();
@@ -403,6 +405,7 @@ void brain_main(unsigned zero, unsigned mach, uintptr_t dt)
                 launch.full_refresh = forced_full || lcd_fallback || menu.settings.refresh == REFRESH_FULL;
                 fps = running ? emulator_fps() : 60;
                 frame_us = 1000000 / fps;
+                frame_remainder = 1000000 % fps;
                 carry = 0;
                 pending_frame = false;
                 packed = (struct Rect){0};
@@ -425,6 +428,7 @@ void brain_main(unsigned zero, unsigned mach, uintptr_t dt)
 
         if (running && !suppress_keys && (presses & KEY_HOME)) {
             landscape = !landscape;
+            input.remap_touch = true;
             suppress_touch = touch.down;
             contact = (struct Contact){0};
             cursor.area = (struct Rect){0};
@@ -444,8 +448,8 @@ void brain_main(unsigned zero, unsigned mach, uintptr_t dt)
         }
 
         if (suppress_touch) touch.down = false;
-        struct Touch pen_touch = landscape ? touch_on_landscape_pad(touch, landscape_visible) : touch;
-        struct Pen pen = story_pen(&contact, pen_touch);
+        struct Pen pen = {0};
+        if (!landscape) pen = story_pen(&contact, touch);
         if (suppress_keys) presses = 0;
         unsigned actions = presses ? game_keys(&menu.settings, presses, !landscape) : 0;
         /* A tap can start and end while the 68000 is still in one frame. */
@@ -496,14 +500,13 @@ void brain_main(unsigned zero, unsigned mach, uintptr_t dt)
             latched_buttons = 0;
             touch = input.touch;
             if (suppress_touch) touch.down = false;
-            pen_touch = landscape ? touch_on_landscape_pad(touch, landscape_visible) : touch;
-            pen = story_pen(&contact, pen_touch);
+            if (!landscape) pen = story_pen(&contact, touch);
             pending_frame |= draw;
             skipped_frames = draw ? 0 : skipped_frames + 1;
             if (draw) tv_composed = false;
             now = now_us();
             next_frame += frame_us;
-            carry += 1000000 % fps;
+            carry += frame_remainder;
             if (carry >= fps) { ++next_frame; carry -= fps; }
             if ((int32_t)(now - next_frame) >= (int32_t)(2 * frame_us))
                 next_frame = now - frame_us;
@@ -573,19 +576,16 @@ void brain_main(unsigned zero, unsigned mach, uintptr_t dt)
                            (shown_point.x != touch.pos.x || shown_point.y != touch.pos.y));
         const bool ui_due = (int32_t)(now - next_ui) >= 0 && (page != shown_page || moved);
         if (ui_due) {
-            if (moved || page != shown_page)
-                dirty = rect_union(dirty, view_cursor_clear(framebuffer, &cursor));
+            dirty = rect_union(dirty, view_cursor_clear(framebuffer, &cursor));
             if (page != shown_page) {
                 view_book(framebuffer, &story, page);
                 if (audible) audio_service();
                 dirty = rect_union(dirty, view_spread);
             }
-            if (moved || page != shown_page) {
-                const bool pen_check = menu.settings.options & OPT_PEN_CHECK;
-                view_cursor_draw(framebuffer, &cursor, touch.pos, surface, pen_check);
-                dirty = rect_union(dirty, cursor.area);
-                if (moved && pen_check) view_pen_check(framebuffer, pen, surface);
-            }
+            const bool pen_check = menu.settings.options & OPT_PEN_CHECK;
+            view_cursor_draw(framebuffer, &cursor, touch.pos, surface, pen_check);
+            dirty = rect_union(dirty, cursor.area);
+            if (moved && pen_check) view_pen_check(framebuffer, pen, surface);
             shown_page = page;
             shown_surface = surface;
             shown_point = touch.pos;

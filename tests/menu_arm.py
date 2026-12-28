@@ -520,6 +520,10 @@ def recorded_pen(low, high):
     return check
 
 
+def pen_inactive(trial):
+    assert not trial.pen, trial.pen
+
+
 def pen_footnote(color):
     def check(trial):
         assert any(portrait(trial.tv, x, 846) == color for x in range(120, 145))
@@ -591,11 +595,14 @@ def main(nm, boot):
         (160, 649), None, recorded_pen(0x1fc, 0x2f7),
         *keys("R"), direction(8),
         *keys("H"), horizontal, *keys("R"), direction(1),
-        (240, 426), None, recorded_pen(0x1fc, 0x2f7),
-        *keys("H"), page(5), *keys("BB"), page(5),
+        (240, 426), None, pen_inactive,
+        *keys("B"), (140, 160), None, horizontal,
+        *keys("H"), page(5),
+        (160, 649), None, recorded_pen(0x1fc, 0x2f7),
+        *keys("BB"), page(5),
     ])
     run(nm, boot, scenario=live, fast_ram=True, lcd_pipeline=True)
-    assert live.started == [8, 9] and live.stream and live.writes > 0
+    assert live.started == [8, 9, 9] and live.stream and live.writes > 0
     diagnostic_disk = sd_disk(pack)
     diagnostics = Diagnostics(diagnostic_disk, [
         None, fps_overlay(False),

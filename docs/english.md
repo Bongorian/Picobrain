@@ -20,6 +20,8 @@ Keep the Japanese `アプリ` directory name. On the device, open **ホーム �
 | **音声** | Toggle sound |
 | **M** | Save a numbered BMP in `PICO5X/SHOTS/`. Use **Shift+M** if M is mapped to a game control. |
 
+Use the physical keys during landscape play. The pen works on the storybook and pad in portrait mode and in the pause menu.
+
 Use the rear **RESET** button to return to the stock menu. Put your own extracted `.BIN` or `.PCO` files in `ROMS/PICO/`. A matching `.PBK` adds a storybook. If boot stops at the splash screen, set `fastmem=0` in `PBC5.txt` on the card and restart.
 
 [Testing and compatibility](testing.md) · [Build instructions](build.md) · [License](../LICENSE) · [Credits](../NOTICE)

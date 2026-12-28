@@ -64,5 +64,4 @@ size_t landscape_index(unsigned x, unsigned y);
 struct Rect rect_union(struct Rect a, struct Rect b);
 KeyMask portrait_keys(KeyMask keys);
 struct Pen story_pen(struct Contact *contact, struct Touch touch);
-struct Touch touch_on_landscape_pad(struct Touch touch, struct Rect native_video);
 unsigned page_move(unsigned page, unsigned presses, KeyMask physical);

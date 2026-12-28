@@ -482,35 +482,53 @@ void view_landscape_background(uint16_t *fb)
     fill_pixels(fb, LCD_W*LCD_H, YELLOW);
 }
 
-static void landscape_scale(uint16_t *dest, unsigned stride, const struct Video *v,
-                            unsigned left_border, unsigned right_border)
+void view_landscape_video(uint16_t *fb, const struct Video *v, struct Rect area)
 {
-    const unsigned row_width = 2*v->w + left_border + right_border;
+    uint16_t *row = fb + area.y*LCD_W + area.x;
     for (unsigned y = 0; y < v->h; ++y) {
         const uint16_t *source = v->pixels[v->y+y] + v->x;
-        if (left_border) dest[0] = dest[stride] = YELLOW;
-        uint16_t *row = dest + left_border;
-        uint16_t *second = row + stride;
+        uint16_t *second = row + LCD_W;
         for (unsigned x = 0; x < v->w; ++x) {
             const uint16_t color = source[x];
             row[2*x] = row[2*x+1] = color;
             second[2*x] = second[2*x+1] = color;
         }
-        if (right_border) dest[row_width-1] = dest[stride+row_width-1] = YELLOW;
-        dest += 2*stride;
+        row += 2*LCD_W;
     }
-}
-
-void view_landscape_video(uint16_t *fb, const struct Video *v, struct Rect area)
-{
-    landscape_scale(fb + area.y*LCD_W + area.x, LCD_W, v, 0, 0);
 }
 
 struct Rect view_landscape_packed(uint16_t *pixels, const struct Video *v, struct Rect area)
 {
     const unsigned border = area.x & 1;
     const unsigned stride = area.w + 2*border;
-    landscape_scale(pixels, stride, v, border, border);
+    for (unsigned y = 0; y < v->h; ++y) {
+        const uint16_t *source = v->pixels[v->y+y] + v->x;
+        uint16_t *row = __builtin_assume_aligned(pixels, 4);
+        uint16_t *second = __builtin_assume_aligned(row + stride, 4);
+        if (border) {
+            /* An odd left edge adds a yellow pixel before the first color.
+               Carry its neighbor into the next aligned word. */
+            uint32_t previous = YELLOW;
+            for (unsigned x = 0; x < v->w; ++x) {
+                const uint32_t color = source[x];
+                const uint32_t pair = previous | color << 16;
+                __builtin_memcpy(row + 2*x, &pair, sizeof pair);
+                __builtin_memcpy(second + 2*x, &pair, sizeof pair);
+                previous = color;
+            }
+            const uint32_t end = previous | (uint32_t)YELLOW << 16;
+            __builtin_memcpy(row + 2*v->w, &end, sizeof end);
+            __builtin_memcpy(second + 2*v->w, &end, sizeof end);
+        } else {
+            for (unsigned x = 0; x < v->w; ++x) {
+                const uint32_t color = source[x];
+                const uint32_t pair = color | color << 16;
+                __builtin_memcpy(row + 2*x, &pair, sizeof pair);
+                __builtin_memcpy(second + 2*x, &pair, sizeof pair);
+            }
+        }
+        pixels += 2*stride;
+    }
     /* The LCD API takes its window in the app's portrait coordinate space. */
     return (struct Rect){LCD_H-area.y-area.h, area.x-border, area.h, stride};
 }

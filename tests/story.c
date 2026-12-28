@@ -6,7 +6,7 @@
 static uint16_t fb[LCD_W * LCD_H];
 static uint16_t input[BOOK_W * BOOK_H];
 static _Alignas(uint16_t) uint8_t book[BOOK_HEADER_SIZE + BOOK_PAGE_SIZE];
-static uint16_t packed[LANDSCAPE_BUFFER_PIXELS];
+static _Alignas(4) uint16_t packed[LANDSCAPE_BUFFER_PIXELS];
 static struct Video source;
 
 static uint16_t pixel(unsigned x, unsigned y)
@@ -183,14 +183,13 @@ int main(void)
             assert(fb[(area.y+y)*LCD_W+area.x+x] == expected);
         }
     assert(fb[0] == 0xfe60 && fb[area.y*LCD_W+area.x-1] == 0xfe60);
-    t = (struct Touch){.pos = {LCD_H-1-area.y, area.x}, .down = true};
-    t = touch_on_landscape_pad(t, area);
-    assert(t.down && t.pos.x == PAD_X && t.pos.y == PAD_Y);
-    t = (struct Touch){.pos = {LCD_H-area.y-area.h, area.x+area.w-1}, .down = true};
-    t = touch_on_landscape_pad(t, area);
-    assert(t.down && t.pos.x == PAD_X+PAD_W-1 && t.pos.y == PAD_Y+PAD_H-1);
-    t = (struct Touch){.pos = {LCD_H-1-area.y, area.x-1}, .down = true};
-    t = touch_on_landscape_pad(t, area);
-    assert(t.down && t.pos.x == 0 && t.pos.y == 0);
+    /* An even edge requires no yellow padding in the packed window. */
+    ++source.w;
+    const struct Rect even = view_landscape_area(&source);
+    const struct Rect tight = view_landscape_packed(packed, &source, even);
+    assert(!(even.x & 1) && tight.y == even.x && tight.h == even.w);
+    for (unsigned y = 0; y < even.h; ++y)
+        for (unsigned x = 0; x < even.w; ++x)
+            assert(packed[y*tight.h+x] == source.pixels[source.y+y/2][source.x+x/2]);
     puts("Story pack, rotated video, pen surfaces and page keys: OK");
 }

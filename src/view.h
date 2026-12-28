@@ -39,6 +39,7 @@ void view_video_scaled(uint16_t *out, unsigned stride, const struct Video *sourc
 struct Rect view_landscape_area(const struct Video *source);
 void view_landscape_background(uint16_t *fb);
 void view_landscape_video(uint16_t *fb, const struct Video *source, struct Rect area);
+/* The packed LCD buffer starts on a 32-bit boundary. */
 struct Rect view_landscape_packed(uint16_t *pixels, const struct Video *source, struct Rect area);
 void view_thumbnail(uint16_t *out, const struct Video *source);
 struct Rect view_cursor_clear(uint16_t *fb, struct Cursor *cursor);

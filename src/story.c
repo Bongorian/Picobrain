@@ -177,19 +177,6 @@ struct Pen story_pen(struct Contact *contact, struct Touch touch)
     };
 }
 
-struct Touch touch_on_landscape_pad(struct Touch touch, struct Rect native_video)
-{
-    const unsigned x = touch.pos.y, y = LCD_H-1-touch.pos.x;
-    touch.pos = (struct Point){0};
-    if (native_video.w > 1 && native_video.h > 1 &&
-        x >= native_video.x && x-native_video.x < native_video.w &&
-        y >= native_video.y && y-native_video.y < native_video.h) {
-        touch.pos.x = PAD_X + (x-native_video.x)*(PAD_W-1)/(native_video.w-1);
-        touch.pos.y = PAD_Y + (y-native_video.y)*(PAD_H-1)/(native_video.h-1);
-    }
-    return touch;
-}
-
 unsigned page_move(unsigned page, unsigned presses, KeyMask physical)
 {
     const unsigned jump = (physical >> SCAN_PAGE_FIRST) & ((1u << STORY_PAGES)-1);
