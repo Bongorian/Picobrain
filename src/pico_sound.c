@@ -61,7 +61,14 @@ void PsndClear(void)
 static int sample_span(unsigned *position, int cycles, int *start)
 {
     *start = (*position + 0x80000) >> 20;
-    *position = cycles * Pico.snd.clkz_mult;
+    /* A 68000 instruction can finish past the frame deadline. Keep the
+       write within the current set of samples, and never render it twice. */
+    if (cycles <= 0) return 0;
+    uint64_t end = (uint64_t)(unsigned)cycles * Pico.snd.clkz_mult;
+    const unsigned limit = (unsigned)Pico.snd.len_use << 20;
+    if (end > limit) end = limit;
+    if (end <= *position) return 0;
+    *position = end;
     return ((*position + 0x80000) >> 20) - *start;
 }
 
@@ -92,7 +99,7 @@ void PsndGetSamples(int line)
     if (out && psg < length && (PicoIn.opt & POPT_EN_PSG))
         SN76496Update(out+psg, length-psg, 0);
     /* The ADPCM chip still needs to signal interrupts with no audio output. */
-    PicoPicoPCMUpdate(out ? out+pcm : NULL, length-pcm, 0);
+    if (pcm < length) PicoPicoPCMUpdate(out ? out+pcm : NULL, length-pcm, 0);
     if (PicoIn.writeSound && out) PicoIn.writeSound(length * sizeof *out);
     PsndClear();
 }

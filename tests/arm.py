@@ -7,7 +7,8 @@ import zlib
 from zipfile import ZipFile
 
 from unicorn import UC_ARCH_ARM, UC_HOOK_CODE, UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE, UC_MODE_ARM, Uc
-from unicorn.arm_const import UC_ARM_REG_LR, UC_ARM_REG_PC, UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_CPU_ARM_926
+from unicorn.arm_const import (UC_ARM_REG_LR, UC_ARM_REG_PC, UC_ARM_REG_R0,
+                               UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_SP, UC_CPU_ARM_926)
 
 BASE, PACK, DEMO, DTB = 0x42000000, 0x43000000, 0x43800000, 0x47b65000
 LCD, TIMER, PIN, ADC = 0x80030000, 0x8001c0c0, 0x80018000, 0x80050000
@@ -53,8 +54,34 @@ def device_tree(model, boot):
     return header + reserve + tree + names
 
 
+def check_audio_timing(cpu, addresses):
+    stack = addresses["stack_top"]
+    spans = []
+
+    def record(uc, *_):
+        spans.append((uc.reg_read(UC_ARM_REG_R0), uc.reg_read(UC_ARM_REG_R1)))
+
+    for name in ("PicoPicoPCMUpdate", "SN76496Update"):
+        address = addresses[name]
+        cpu.hook_add(UC_HOOK_CODE, record, begin=address, end=address)
+
+    def call(name, arg=0):
+        cpu.reg_write(UC_ARM_REG_SP, stack)
+        cpu.reg_write(UC_ARM_REG_LR, stack)
+        cpu.reg_write(UC_ARM_REG_R0, arg)
+        cpu.emu_start(addresses[name], stack, count=300000)
+        assert cpu.reg_read(UC_ARM_REG_PC) == stack, name
+
+    call("PsndStartFrame")
+    for chip in ("PSG", "PCM"):
+        call("PsndDo" + chip, 0x7fffffff)
+        call("PsndDo" + chip, 1)
+    call("PsndGetSamples")
+    assert spans == [(addresses["samples"], 735)] * 2, spans
+
+
 def run(nm, boot=None, mode="demo", model=5, force_full=False, lcd_fault=False,
-        pal=False, scenario=None, slow_input=False, check_alignment=False):
+        pal=False, scenario=None, slow_input=False, check_alignment=False, fast_ram=False):
     image = Path("build/brain.zImage").read_bytes()
     assert struct.unpack_from("<III", image, 36) == (0x016f2818, BASE, BASE+len(image))
     addresses = {}
@@ -92,7 +119,8 @@ def run(nm, boot=None, mode="demo", model=5, force_full=False, lcd_fault=False,
     story_data = story if mode == "story" else b"BAD!" if mode in ("fallback", "invalid") else b""
     if story_data:
         cpu.mem_write(PACK, story_data)
-    cpu.mem_write(PACK-16, struct.pack("<III", len(story_data), 0x50424332, int(force_full)))
+    boot_version = 0x50424333 if fast_ram else 0x50424332
+    cpu.mem_write(PACK-16, struct.pack("<III", len(story_data), boot_version, int(force_full)))
     if mode in ("demo", "fallback"):
         cpu.mem_write(DEMO, story)
         cpu.mem_write(DEMO-16, struct.pack("<I", len(story)))
@@ -199,6 +227,8 @@ def run(nm, boot=None, mode="demo", model=5, force_full=False, lcd_fault=False,
             assert (width, height) == (right-left+1, bottom-top+1), window
             region = (left, top, width, height)
             raw = bytes(cpu.mem_read(pointer, width*height*2))
+            assert addresses["dma_section_start"] <= pointer
+            assert pointer + len(raw) <= addresses["dma_section_end"]
             if region == TV_WINDOW:
                 assert pointer == addresses["lcd_pixels"]
             for y in range(height):
@@ -282,6 +312,19 @@ def run(nm, boot=None, mode="demo", model=5, force_full=False, lcd_fault=False,
         cpu.hook_add(UC_HOOK_CODE, scanline_poll, begin=address, end=address)
     cpu.emu_start(BASE, 0, count=450_000_000 if scenario else
                   190_000_000 if running else 10_000_000)
+    if fast_ram:
+        assert cpu.cpr_read(15, 0, 1, 0, 0, 0, False) & 5 == 5
+        table = cpu.cpr_read(15, 0, 2, 0, 0, 0, False) & ~0x3fff
+        for address, cached in ((BASE, True), (0x42800000, True), (PACK, True),
+                                (addresses["framebuffer"], False),
+                                (addresses["lcd_pixels"], False),
+                                (addresses["descriptors"], False),
+                                (addresses["playback"], False), (LCD, False)):
+            index = address >> 20
+            section = reg(table+index*4)
+            assert section >> 20 == index and section & 0x13 == 0x12
+            assert bool(section & 0xc) == cached
+        check_audio_timing(cpu, addresses)
     if scenario:
         scenario.verify()
         return
@@ -313,8 +356,8 @@ def run(nm, boot=None, mode="demo", model=5, force_full=False, lcd_fault=False,
     assert any(0x2f8 <= y <= 0x3d7 for _, y, _ in pen_history), pen_history
     assert any(0x1fc <= y <= 0x2db for _, y, _ in pen_history), pen_history
     assert any(y & 0x8000 for _, y, _ in pen_history[12:16]), pen_history
-    assert any(portrait(frame, 139, 745) == 0x36d6 for frame in frames[16:]), "tablet cursor absent"
-    assert any(portrait(frame, 124, 439) == 0x36d6 for frame in frames[8:12]), "book cursor absent"
+    assert any(portrait(frame, 139, 745) == 0xffff for frame in frames[16:]), "tablet cursor absent"
+    assert any(portrait(frame, 124, 439) == 0xffff for frame in frames[8:12]), "book cursor absent"
     assert len(set(page_colors[2:])) == 3, page_colors
     assert len({portrait(frame, 222, 132) for frame in frames[4:]}) >= 3, "VDP did not reflect pen regions"
     assert all(heard_pcm.values()), heard_pcm
@@ -338,6 +381,7 @@ if __name__ == "__main__":
     run(nm, boot, mode="invalid")
     run(nm, boot, mode="fallback")
     run(nm, boot, mode="story", check_alignment=True)
+    run(nm, boot, mode="story", check_alignment=True, fast_ram=True)
     run(nm, boot, mode="story", force_full=True)
     run(nm, boot, mode="story", lcd_fault=True)
     run(nm, boot, mode="story", lcd_fault="stuck")

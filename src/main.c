@@ -4,7 +4,7 @@
 #include "view.h"
 #include <string.h>
 
-static uint16_t framebuffer[LCD_W * LCD_H] __attribute__((aligned(64)));
+static uint16_t framebuffer[LCD_W * LCD_H] DMA_BUFFER;
 static struct Story story;
 static struct Contact contact;
 static struct Cursor cursor;
@@ -137,7 +137,8 @@ void brain_main(unsigned zero, unsigned mach, uintptr_t dt)
 
     unsigned page = 0, shown_page = 0, carry = 0, latched_buttons = 0;
     bool shown_audio = false, pending_frame = false, resume_sound = false;
-    bool suppress_keys = false, suppress_touch = false, last_frame_drawn = false;
+    bool suppress_keys = false, suppress_touch = false;
+    unsigned skipped_frames = 1;
     enum Surface shown_surface = SURFACE_NONE;
     struct Point shown_point = {0};
     struct Rect last_native = {0};
@@ -234,7 +235,8 @@ void brain_main(unsigned zero, unsigned mach, uintptr_t dt)
                 fps = running ? emulator_fps() : 60;
                 frame_us = 1000000 / fps;
                 carry = 0;
-                pending_frame = last_frame_drawn = false;
+                pending_frame = false;
+                skipped_frames = 1;
                 contact = (struct Contact){0};
                 cursor.area = (struct Rect){0};
                 last_native = (struct Rect){0};
@@ -273,12 +275,14 @@ void brain_main(unsigned zero, unsigned mach, uintptr_t dt)
         }
 
         int32_t lag = now - next_frame;
-        if (running && lag >= 0) {
+        if (running && lag >= 0 && audio_can_frame()) {
             /* In partial mode, prepare each frame the LCD can accept. When
                behind, alternate drawing with a cheaper emulation-only frame
                instead of waiting through another fixed video deadline. */
             bool video_due = !launch.full_refresh || (int32_t)(now - next_video) >= 0;
-            bool draw = !pending_frame && video_due && (!last_frame_drawn || (unsigned)lag < frame_us);
+            unsigned allowed_skips = audible ? 2 : 1;
+            bool draw = !pending_frame && video_due &&
+                        (skipped_frames >= allowed_skips || (unsigned)lag < frame_us);
             unsigned held = suppress_keys ? 0 : game_keys(&menu.settings, input.physical);
             emulator_frame(held | latched_buttons, page, pen, draw);
             latched_buttons = 0;
@@ -286,7 +290,7 @@ void brain_main(unsigned zero, unsigned mach, uintptr_t dt)
             if (suppress_touch) touch.down = false;
             pen = story_pen(&contact, touch);
             pending_frame |= draw;
-            last_frame_drawn = draw;
+            skipped_frames = draw ? 0 : skipped_frames + 1;
             if (draw) tv_composed = false;
             now = now_us();
             next_frame += frame_us;
@@ -313,6 +317,7 @@ void brain_main(unsigned zero, unsigned mach, uintptr_t dt)
                 dirty = rect_union(dirty, view_cursor_clear(framebuffer, &cursor));
             if (page != shown_page) {
                 view_book(framebuffer, story.pages[page], page);
+                if (audible) audio_service();
                 dirty = rect_union(dirty, view_spread);
             }
             if (moved || page != shown_page) {

@@ -1,9 +1,5 @@
-# Picobrainのアイコン
+# Picobrainのロゴ
 
-オリジナルマークはビルトインImageGenで生成しました。[透過PNG](../assets/icon.png)
+[添付されたPicobrainのロゴ](../assets/logo.png)を、起動画面、メニュー、SDに収録するWindows CE用アイコンに使います。
 
-`python3 tools/icon.py` は、このPNGからWindows CEの32×32アイコンとファームウェアの128×128 RGB565を生成します。再生成にはPillowを使用します。通常ビルドでは収録済みファイルを使います。
-
-## 生成プロンプト
-
-> Use case: logo-brand. Asset type: square Picobrain app and firmware boot icon, also reduced to 32×32. Create one original, bold emblem on a midnight-navy rounded-square tile, transparent outside the tile. Center a simple open ivory picture book with a single strong center crease. One mint-teal stylus touches the lower right page; one small coral dot marks the contact. Use thick graphic shapes, generous clear margins, balanced geometry, friendly Japanese handheld electronics and editorial stationery feel. Three crisp flat colors plus the navy field, subtle edge antialiasing, enough contrast to read on a low-resolution screen. The icon should occupy 83 percent of the canvas. No text, no letters, no brand emblems, no extra objects, no photographic rendering, no texture, no shadow outside the tile.
+`python3 tools/icon.py` は、このPNGから32×32のICOと起動画面用の448×130 RGB565を生成します。ロゴは縦横比を保ち、透過部分にロゴと同じ黄色を敷きます。再生成にはPillowが必要です。通常ビルドでは収録済みのファイルを使います。

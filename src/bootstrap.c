@@ -1,9 +1,10 @@
 #include "bootstrap.h"
+#include "board.h"
 #include "emulator.h"
 
 enum {
     STORY_ADDR = 0x43000000, DEMO_ADDR = 0x43800000,
-    LOADER_V2 = 0x50424332,
+    LOADER_V2 = 0x50424332, LOADER_FAST_RAM = 0x50424333,
 };
 
 static bool start_pack(struct Story *story, uintptr_t addr, uint32_t length)
@@ -16,9 +17,12 @@ struct Launch bootstrap(struct Story *story)
 {
     const volatile uint32_t *const story_info = (const volatile uint32_t *)(STORY_ADDR - 16);
     const volatile uint32_t *const demo_info = (const volatile uint32_t *)(DEMO_ADDR - 16);
-    const bool versioned = story_info[1] == LOADER_V2;
+    const bool fast_ram = story_info[1] == LOADER_FAST_RAM;
+    const bool versioned = fast_ram || story_info[1] == LOADER_V2;
     const uint32_t story_size = story_info[0], demo_size = versioned ? demo_info[0] : 0;
     struct Launch launch = {.full_refresh = !versioned || story_info[2] == 1};
+
+    if (fast_ram) ram_cache_enable();
 
     if (start_pack(story, STORY_ADDR, story_size))
         launch.mode = LAUNCH_STORY;

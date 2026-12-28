@@ -4,6 +4,7 @@
 #define MMIO(address) (*(volatile uint32_t *)(uintptr_t)(address))
 #define SET(address) MMIO((address) + 4)
 #define CLEAR(address) MMIO((address) + 8)
+#define DMA_BUFFER __attribute__((section(".dma"), aligned(64)))
 
 enum {
     PINCTRL = 0x80018000, LCDIF = 0x80030000, LRADC = 0x80050000,
@@ -27,6 +28,7 @@ static inline void publish_dma(void)
 void wait_us(unsigned duration);
 bool wait_clear(uint32_t address, uint32_t mask, unsigned timeout);
 bool model_is_sh5(const void *data, size_t available);
+void ram_cache_enable(void);
 bool lcd_init(void);
 bool lcd_ready(void);
 bool lcd_stalled(void);
@@ -39,5 +41,6 @@ struct Touch touch_read(uint32_t now);
 bool audio_start(enum AudioRoute route, unsigned level);
 const char *audio_test(enum AudioRoute route, unsigned level);
 bool audio_active(void);
+bool audio_can_frame(void);
 void audio_stop(void);
 void audio_service(void);

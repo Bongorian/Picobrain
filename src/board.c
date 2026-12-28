@@ -50,12 +50,41 @@ bool model_is_sh5(const void *data, size_t available)
     return false;
 }
 
+void ram_cache_enable(void)
+{
+    static uint32_t sections[4096] __attribute__((aligned(16384)));
+    /* ARMv5 section descriptors also require bit 4 to be set. */
+    enum { SECTION = 0x12, ACCESS_RW = 3u << 10, WRITE_BACK = 3u << 2 };
+    uint32_t control;
+    __asm__ volatile("mrc p15, 0, %0, c1, c0, 0" : "=r"(control));
+    if (control & 5u) return;
+
+    /* Identity-map the bus. CPU-only RAM is cacheable; the LCD and SAIF
+       buffers at 0x42d00000 and peripheral registers are uncached. */
+    for (unsigned i = 0; i < 4096; ++i) {
+        bool cache = (i >= 0x420 && i < 0x42d) || (i >= 0x430 && i < 0x450);
+        sections[i] = (i << 20) | ACCESS_RW | SECTION | (cache ? WRITE_BACK : 0);
+    }
+
+    __asm__ volatile(
+        "mcr p15, 0, %[zero], c7, c10, 4\n\t"
+        "mcr p15, 0, %[zero], c7, c6, 0\n\t"
+        "mcr p15, 0, %[zero], c7, c5, 0\n\t"
+        "mcr p15, 0, %[zero], c8, c7, 0\n\t"
+        "mcr p15, 0, %[table], c2, c0, 0\n\t"
+        "mcr p15, 0, %[domain], c3, c0, 0\n\t"
+        "mcr p15, 0, %[control], c1, c0, 0\n\t"
+        "mcr p15, 0, %[zero], c7, c5, 4"
+        :: [zero] "r"(0), [table] "r"(sections), [domain] "r"(1),
+           [control] "r"(control | 5u) : "memory");
+}
+
 enum { RUN = 1, CLOCK_GATE = 1u << 30, SOFT_RESET = 1u << 31, LCD_TIMEOUT = 100000 };
-static uint32_t command_buffer[16] __attribute__((aligned(64)));
+static uint32_t command_buffer[16] DMA_BUFFER;
 /* UI rectangles are below the game area. Reuse the packed video buffer
    for these transfers once the preceding LCD DMA has completed. */
 enum { PARTIAL_PIXELS = PORTRAIT_W * (PORTRAIT_H - 312) };
-uint16_t lcd_pixels[PARTIAL_PIXELS] __attribute__((aligned(64)));
+uint16_t lcd_pixels[PARTIAL_PIXELS] DMA_BUFFER;
 static uint32_t transfer_started;
 static struct Rect window;
 

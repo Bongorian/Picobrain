@@ -70,7 +70,8 @@ int main(void)
     assert(page_move(3, KEY_PREV | KEY_NEXT) == 3);
 
     view_boot(fb);
-    assert(pixel(240, 325) != pixel(0, 0));
+    assert(pixel(0, 0) == 0xfe40 && pixel(479, 853) == 0xfe40);
+    assert(pixel(196, 430) != pixel(0, 0));
     view_background(fb, LAUNCH_STORY);
     input[0] = 0x1234;
     input[BOOK_W*BOOK_H-1] = 0xabcd;
@@ -124,6 +125,6 @@ int main(void)
             assert(packed[(native.w-1-x)*native.h+y] == expected);
             assert(pixel(native.x+x, native.y+y) == expected);
         }
-    assert(pixel(TV_X, TV_Y) == 0x0945);
+    assert(pixel(TV_X, TV_Y) == 0x10a2);
     puts("Story pack, rotated video, pen surfaces and page keys: OK");
 }

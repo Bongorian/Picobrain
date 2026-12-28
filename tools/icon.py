@@ -7,20 +7,22 @@ from PIL import Image
 from pack import rgb565
 
 ASSETS = Path(__file__).resolve().parents[1] / "assets"
-BG = (16, 22, 49)
-BOOT_SIZE = 128
+BG = (255, 201, 0)
+BOOT_SIZE = (448, 130)
 
 
 def ce_icon(image):
     # Traditional ICO DIB data with a one-bit AND mask for Windows CE.
     size = 32
-    image = image.resize((size, size), Image.Resampling.LANCZOS)
+    icon = Image.new("RGBA", (size, size), BG + (255,))
+    image.thumbnail((size, size), Image.Resampling.LANCZOS)
+    icon.alpha_composite(image, ((size-image.width)//2, (size-image.height)//2))
     pixels = bytearray()
     mask = bytearray()
     for y in range(size-1, -1, -1):
         row_mask = 0
         for x in range(size):
-            r, g, b, a = image.getpixel((x, y))
+            r, g, b, a = icon.getpixel((x, y))
             pixels += bytes((b, g, r, a))
             if a < 128:
                 row_mask |= 1 << (size-1-x)
@@ -31,9 +33,9 @@ def ce_icon(image):
 
 
 if __name__ == "__main__":
-    with Image.open(ASSETS / "icon.png") as source:
+    with Image.open(ASSETS / "logo.png") as source:
         icon = source.convert("RGBA")
-    (ASSETS / "Picobrain.ico").write_bytes(ce_icon(icon))
-    bg = Image.new("RGBA", (BOOT_SIZE, BOOT_SIZE), BG + (255,))
+    (ASSETS / "Picobrain.ico").write_bytes(ce_icon(icon.copy()))
+    bg = Image.new("RGBA", BOOT_SIZE, BG + (255,))
     bg.alpha_composite(icon.resize(bg.size, Image.Resampling.LANCZOS))
     (ASSETS / "boot-mark.rgb565").write_bytes(rgb565(bg.convert("RGB").getdata()))

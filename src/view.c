@@ -1,17 +1,18 @@
 #include "view.h"
 
 enum {
-    CASE = 0x10a6, INK = 0x0945, SURFACE = 0x18e9, RIM = 0x330e,
-    TEXT = 0xff9a, SUBTLE = 0x9cda, ACCENT = 0x36d6, CORAL = 0xfb4a,
-    PAPER = 0xff79, PAPER_EDGE = 0xdea9, GUTTER = 0xb50f,
-    GRID = 0x2aad, PAD = 0x192a,
+    CASE = 0xfe40, INK = 0x10a2, SURFACE = 0xffbb, RIM = 0x2982,
+    TEXT = INK, SUBTLE = 0x51e0, ACCENT = 0xfc44, CORAL = 0xa900,
+    PAPER = 0xffdf, PAPER_EDGE = 0xef1a, GUTTER = 0xc5eb,
+    GRID = 0x13d4, PAD = 0x25bd, WHITE = 0xffff, GREEN = 0x2ba8,
+    LOGO_W = 448, LOGO_H = 130,
 };
 
 const struct Rect view_screen = {0, 0, PORTRAIT_W, PORTRAIT_H};
 const struct Rect view_tv = {TV_X, TV_Y, TV_W, TV_H};
 const struct Rect view_spread = {BOOK_X-2, 316, BOOK_W+4, BOOK_Y+BOOK_H+4-316};
 const struct Rect view_sound = {338, 594, 128, 19};
-extern const uint16_t boot_mark[128][128];
+extern const uint16_t boot_mark[LOGO_H][LOGO_W];
 
 static void box(uint16_t *fb, unsigned x, unsigned y, unsigned w, unsigned h, uint16_t color)
 {
@@ -102,11 +103,8 @@ static void centered(uint16_t *fb, unsigned y, const char *s, uint16_t color, un
 void view_boot(uint16_t *fb)
 {
     box(fb, 0, 0, PORTRAIT_W, PORTRAIT_H, CASE);
-    image(fb, &boot_mark[0][0], 176, 252, 128, 128);
-    centered(fb, 403, "PICOBRAIN", TEXT, 5);
-    centered(fb, 454, "CHECKING CARTRIDGE", SUBTLE, 2);
-    box(fb, 196, 497, 88, 2, RIM);
-    box(fb, 196, 497, 27, 2, ACCENT);
+    image(fb, &boot_mark[0][0], (PORTRAIT_W-LOGO_W)/2, (PORTRAIT_H-LOGO_H)/2, LOGO_W, LOGO_H);
+    centered(fb, 527, "CHECKING CARTRIDGE", SUBTLE, 2);
 }
 
 void view_background(uint16_t *fb, enum LaunchMode mode)
@@ -116,9 +114,9 @@ void view_background(uint16_t *fb, enum LaunchMode mode)
     box(fb, TV_X-6, TV_Y-4, TV_W+12, TV_H+7, INK);
     box(fb, TV_X, TV_Y, TV_W, TV_H, INK);
     if (mode < LAUNCH_DEMO) {
-        centered(fb, 105, mode == LAUNCH_INVALID ? "CARTRIDGE ERROR" : "INSERT CARTRIDGE", TEXT, 3);
-        centered(fb, 153, "OPEN THE ROM LIBRARY", SUBTLE, 2);
-        centered(fb, 178, "PRESS BACK", SUBTLE, 2);
+        centered(fb, 105, mode == LAUNCH_INVALID ? "CARTRIDGE ERROR" : "INSERT CARTRIDGE", WHITE, 3);
+        centered(fb, 153, "OPEN THE ROM LIBRARY", PAPER, 2);
+        centered(fb, 178, "PRESS BACK", PAPER, 2);
     }
     label(fb, PAD_X, 597, "PEN TABLET", TEXT, 2);
     view_audio(fb, false);
@@ -132,7 +130,7 @@ void view_book(uint16_t *fb, const uint16_t *page, unsigned number)
     const char count[] = {'0',(char)('0'+number),' ','/',' ','0','6',0};
     box(fb, view_spread.x, 316, view_spread.w, BOOK_Y-316, CASE);
     label(fb, BOOK_X, 318, "STORYBOOK", TEXT, 2);
-    label(fb, 379, 318, count, ACCENT, 2);
+    label(fb, 379, 318, count, SUBTLE, 2);
     box(fb, BOOK_X-2, BOOK_Y, BOOK_W+4, BOOK_H+4, RIM);
     box(fb, BOOK_X+1, BOOK_Y+BOOK_H, BOOK_W-2, 3, PAPER_EDGE);
     if (!page) {
@@ -154,8 +152,8 @@ void view_pad(uint16_t *fb)
             box(fb, x, y, 2, 2, GRID);
     for (unsigned x = PAD_X + 9; x < PAD_X + PAD_W; x += PAD_W - 24) {
         for (unsigned y = PAD_Y + 9; y < PAD_Y + PAD_H; y += PAD_H - 24) {
-            box(fb, x, y, 6, 1, SUBTLE);
-            box(fb, x, y, 1, 6, SUBTLE);
+            box(fb, x, y, 6, 1, PAPER);
+            box(fb, x, y, 1, 6, PAPER);
         }
     }
 }
@@ -193,7 +191,7 @@ void view_cursor_draw(uint16_t *fb, struct Cursor *cursor, struct Point p, enum 
             const unsigned r = dx*dx + dy*dy;
             cursor->under[(x-left)*CURSOR_SIDE+y-top] = out[y-top];
             if ((r >= 77 && r <= 144) || r <= 4)
-                out[y-top] = (r >= 96 && r <= 122) || r <= 4 ? ACCENT : INK;
+                out[y-top] = (r >= 96 && r <= 122) || r <= 4 ? WHITE : INK;
         }
     }
 }
@@ -347,16 +345,19 @@ void view_calibration(uint16_t *fb, unsigned step, const char *status)
     box(fb, p.x-14, p.y-14, 29, 29, RIM);
     box(fb, p.x-11, p.y-1, 23, 3, ACCENT);
     box(fb, p.x-1, p.y-11, 3, 23, ACCENT);
-    centered(fb, 801, status ? status : "TAP THE CROSS / BACK TO CANCEL", ACCENT, 2);
+    centered(fb, 801, status ? status : "TAP THE CROSS / BACK TO CANCEL", TEXT, 2);
 }
 
 void view_menu(uint16_t *fb, const struct MenuView *menu)
 {
     box(fb, 0, 0, PORTRAIT_W, PORTRAIT_H, CASE);
-    image(fb, &boot_mark[0][0], 14, 0, 128, 128);
-    label(fb, 157, 30, "PICOBRAIN", ACCENT, 2);
-    label(fb, 157, 57, menu->title, TEXT, 3);
-    if (menu->cartridge) label(fb, 157, 93, menu->cartridge, SUBTLE, 2);
+    for (unsigned x = 0; x < LOGO_W/2; ++x) {
+        uint16_t *out = fb + landscape_index((PORTRAIT_W-LOGO_W/2)/2+x, 5);
+        for (unsigned y = 0; y < LOGO_H/2; ++y)
+            out[y] = boot_mark[2*y][2*x];
+    }
+    centered(fb, 75, menu->title, TEXT, 3);
+    if (menu->cartridge) centered(fb, 105, menu->cartridge, SUBTLE, 2);
     unsigned step = menu->root ? MENU_HOME_STEP : MENU_ROW_STEP;
     for (unsigned i = 0; i < menu->count; ++i) {
         unsigned y = MENU_ROW_TOP + i*step;
@@ -365,8 +366,8 @@ void view_menu(uint16_t *fb, const struct MenuView *menu)
         unsigned text_y = y + (height-14)/2;
         box(fb, 20, y, 440, height, selected ? RIM : SURFACE);
         if (selected) box(fb, 20, y, 4, height, ACCENT);
-        label(fb, 36, text_y, menu->labels[i], TEXT, 2);
-        if (menu->values[i]) label(fb, 314, text_y, menu->values[i], ACCENT, 2);
+        label(fb, 36, text_y, menu->labels[i], selected ? WHITE : TEXT, 2);
+        if (menu->values[i]) label(fb, 314, text_y, menu->values[i], selected ? PAPER : SUBTLE, 2);
     }
     if (menu->status) {
         box(fb, 20, 688, 440, 46, INK);
@@ -374,21 +375,21 @@ void view_menu(uint16_t *fb, const struct MenuView *menu)
     }
     if (!menu->root) {
         box(fb, 20, 774, 150, 54, RIM);
-        label(fb, 39, 794, "BACK", TEXT, 2);
+        label(fb, 39, 794, "BACK", WHITE, 2);
     }
     if (menu->prev) {
         box(fb, 182, 774, 127, 54, SURFACE);
-        label(fb, 218, 794, "PREV", ACCENT, 2);
+        label(fb, 218, 794, "PREV", TEXT, 2);
     }
     if (menu->next) {
         box(fb, 321, 774, 139, 54, SURFACE);
-        label(fb, 365, 794, "NEXT", ACCENT, 2);
+        label(fb, 365, 794, "NEXT", TEXT, 2);
     }
 }
 
 void view_audio(uint16_t *fb, bool audible)
 {
     box(fb, view_sound.x, view_sound.y, view_sound.w, view_sound.h, CASE);
-    box(fb, 347, 602, 4, 4, audible ? ACCENT : SUBTLE);
-    label(fb, 358, 597, audible ? "SOUND ON" : "SOUND OFF", audible ? ACCENT : SUBTLE, 2);
+    box(fb, 347, 602, 4, 4, audible ? GREEN : SUBTLE);
+    label(fb, 358, 597, audible ? "SOUND ON" : "SOUND OFF", TEXT, 2);
 }

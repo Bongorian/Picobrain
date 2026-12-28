@@ -1,5 +1,6 @@
 #include "board.h"
 #include "emulator.h"
+#include <string.h>
 
 enum {
     SAIF = 0x80042000, APBX = 0x80024000, DMA_CH = 1u << 4,
@@ -7,8 +8,8 @@ enum {
     SCL = 1u << 24, SDA = 1u << 25, DMA_DEPTH = 8, BLOCK = 256, PCM_CAP = 4096,
 };
 static struct Descriptor { uint32_t next, command, buffer, unused; }
-    descriptors[DMA_DEPTH] __attribute__((aligned(32)));
-static uint32_t playback[DMA_DEPTH][BLOCK] __attribute__((aligned(32)));
+    descriptors[DMA_DEPTH] DMA_BUFFER;
+static uint32_t playback[DMA_DEPTH][BLOCK] DMA_BUFFER;
 static int16_t pcm_ring[PCM_CAP];
 static unsigned head, tail, dma_slot, dma_feeds;
 static bool dma_on, codec_on, route_saved;
@@ -227,15 +228,21 @@ void audio_service(void)
     if (dma_on && !feed_dma()) audio_stop();
 }
 
+bool audio_can_frame(void)
+{
+    return !dma_on || ((tail-head-1) & (PCM_CAP-1)) >= AUDIO_RATE/50;
+}
+
 void audio_push(const int16_t *pcm, unsigned samples)
 {
     if (!dma_on) return;
-    for (unsigned i = 0; i < samples; ++i) {
-        unsigned next = (head + 1) % PCM_CAP;
-        if (next == tail) break;
-        pcm_ring[head] = pcm[i];
-        head = next;
-    }
+    const unsigned free = (tail-head-1) & (PCM_CAP-1);
+    if (samples > free) samples = free;
+    unsigned linear = PCM_CAP-head;
+    if (linear > samples) linear = samples;
+    memcpy(pcm_ring+head, pcm, linear * sizeof *pcm);
+    memcpy(pcm_ring, pcm+linear, (samples-linear) * sizeof *pcm);
+    head = (head+samples) % PCM_CAP;
     audio_service();
 }
 

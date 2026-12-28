@@ -245,8 +245,8 @@ def page(value):
 
 def screen_in(region):
     def screen(trial):
-        assert portrait(trial.tv, 44, 16) == 0x0945, "native scaling did not leave a border"
-        assert portrait(trial.tv, 155, 126) != 0x0945, "native scaling lost game pixels"
+        assert portrait(trial.tv, 44, 16) == 0x10a2, "native scaling did not leave a border"
+        assert portrait(trial.tv, 155, 126) != 0x10a2, "native scaling lost game pixels"
         assert trial.region == region, trial.region
     return screen
 
