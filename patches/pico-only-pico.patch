@@ -1,0 +1,26 @@
+--- a/pico/pico.c
++++ b/pico/pico.c
+@@ -26,0 +27 @@
++#ifndef PICO_ONLY_BUILD
+@@ -27,0 +29 @@
++#endif
+@@ -37,0 +40 @@
++#ifndef PICO_ONLY_BUILD
+@@ -42,0 +46 @@
++#endif
+@@ -46,0 +51 @@
++#ifndef PICO_ONLY_BUILD
+@@ -47,0 +53 @@
++#endif
+@@ -177,0 +184 @@
++#ifndef PICO_ONLY_BUILD
+@@ -183,0 +191 @@
++#endif
+@@ -301,0 +310 @@
++#ifndef PICO_ONLY_BUILD
+@@ -321,0 +331 @@
++#endif
+@@ -324,0 +335 @@
++#ifndef PICO_ONLY_BUILD
+@@ -325,0 +337 @@
++#endif

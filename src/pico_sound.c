@@ -5,7 +5,6 @@
  */
 #include <pico/pico_int.h>
 #include <pico/sound/sn76496.h>
-#include <pico/sound/ym2612.h>
 
 void PsndInit(void) {}
 
@@ -34,7 +33,11 @@ void PsndRerate(int preserve_state)
 void PsndReset(void)
 {
     PsndRerate(0);
-    timers_reset();
+    /* Retain the legacy snapshot values for the unused FM timer fields. */
+    Pico.t.ym2612_busy = Pico.t.ym2612_decay = 0;
+    Pico.t.timer_a_next_oflow = Pico.t.timer_b_next_oflow = TIMER_NO_OFLOW;
+    Pico.t.timer_a_step = TIMER_A_TICK_ZCYCLES * 1024;
+    Pico.t.timer_b_step = TIMER_B_TICK_ZCYCLES * 256;
 }
 
 void PsndStartFrame(void)

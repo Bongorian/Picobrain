@@ -1,0 +1,27 @@
+--- a/pico/draw.c
++++ b/pico/draw.c
+@@ -1982,0 +1983 @@
++#ifndef PICO_ONLY_BUILD
+@@ -1988 +1989,2 @@
+-      PicoDoHighPal555(sh, 0, est);
++#endif
++    PicoDoHighPal555(sh, 0, est);
+@@ -2003,0 +2006 @@
++#ifndef PICO_ONLY_BUILD
+@@ -2024,0 +2028,3 @@
++#else
++  FinalizeLine = FinalizeLine555;
++#endif
+@@ -2030,0 +2037 @@
++#ifndef PICO_ONLY_BUILD
+@@ -2037 +2044,3 @@
+-  } else if (dest != NULL) {
++  } else
++#endif
++  if (dest != NULL) {
+@@ -2052,0 +2062 @@
++#ifndef PICO_ONLY_BUILD
+@@ -2056 +2066,2 @@
+-    PicoDrawSetOutBufMD(dest, increment);
++#endif
++  PicoDrawSetOutBufMD(dest, increment);

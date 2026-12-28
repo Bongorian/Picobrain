@@ -1,0 +1,10 @@
+--- a/pico/memory.c
++++ b/pico/memory.c
+@@ -1298,0 +1299 @@
++#ifndef PICO_ONLY_BUILD
+@@ -1310,0 +1312 @@
++#endif
+@@ -1353,0 +1356 @@
++#ifndef PICO_ONLY_BUILD
+@@ -1354,0 +1358 @@
++#endif

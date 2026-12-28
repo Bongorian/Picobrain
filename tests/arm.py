@@ -91,6 +91,9 @@ def run(nm, boot=None, mode="demo", model=5, force_full=False, lcd_fault=False,
         fields = line.split()
         if len(fields) == 3:
             addresses[fields[2]] = int(fields[0], 16)
+    foreign = {"ym2612", "YM2612Init_", "OPLL_new", "OPLL_setRate", "OPLL_reset",
+               "PicoSyncZ80", "PicoPortUpdate", "PicoFrameFull", "PicoFrameMS"}
+    assert not foreign.intersection(addresses), foreign.intersection(addresses)
 
     dt = device_tree(model, boot)
     story = Path("build/DEMO.BIN").read_bytes()
@@ -296,17 +299,10 @@ def run(nm, boot=None, mode="demo", model=5, force_full=False, lcd_fault=False,
         inside_frame = False
         elapsed = max(elapsed, started+84000)
 
-    def unexpected_fm_init(_cpu, _address, _size, name):
-        raise AssertionError(f"Pico firmware initialized {name}")
-
     cpu.hook_add(UC_HOOK_MEM_READ, read, begin=0x80000000, end=0x800fffff)
     cpu.hook_add(UC_HOOK_MEM_WRITE, write, begin=0x80000000, end=0x800fffff)
     cpu.hook_add(UC_HOOK_CODE, receive_pcm, begin=addresses["audio_push"], end=addresses["audio_push"])
     cpu.hook_add(UC_HOOK_CODE, launch_mode, begin=addresses["view_background"], end=addresses["view_background"])
-    for name in ("OPLL_new", "OPLL_setRate", "OPLL_reset", "YM2612Init_"):
-        if name in addresses:
-            cpu.hook_add(UC_HOOK_CODE, unexpected_fm_init, name,
-                         begin=addresses[name], end=addresses[name])
     if slow_input:
         address = addresses["emulator_frame"]
         cpu.hook_add(UC_HOOK_CODE, frame_started, begin=address, end=address)

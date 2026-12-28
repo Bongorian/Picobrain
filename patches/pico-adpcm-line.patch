@@ -1,0 +1,5 @@
+--- a/pico/pico/pico.c
++++ b/pico/pico/pico.c
+@@ -27 +27 @@
+-  if ((PicoPicohw.fifo_bytes | !PicoPicoPCMBusyN()) && (Pico.m.scanline & 7) == 7)
++  if ((Pico.m.scanline & 7) == 7 && (PicoPicohw.fifo_bytes | !PicoPicoPCMBusyN()))

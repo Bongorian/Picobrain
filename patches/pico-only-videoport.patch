@@ -1,0 +1,24 @@
+--- a/pico/videoport.c
++++ b/pico/videoport.c
+@@ -146,0 +147,4 @@
++  // Only the VDP reset state changes when Picobrain opens another ROM.
++  static int initialized;
++  if (initialized) return;
++  initialized = 1;
+@@ -271,0 +276,2 @@
++  if (!vf->fifo_ql) return;
++
+@@ -274 +280 @@
+-  if (slots <= 0 || !vf->fifo_ql) return;
++  if (slots <= 0) return;
+@@ -552,0 +559 @@
++#ifndef PICO_ONLY_BUILD
+@@ -586,0 +594,4 @@
++#else
++  else
++    base = m68k_dma_source(source);
++#endif
+@@ -1093 +1104,2 @@
+-  PicoVideoFIFOSync(c);
++  if (VdpFIFO.fifo_ql)
++    PicoVideoFIFOSync(c);

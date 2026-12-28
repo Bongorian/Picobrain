@@ -1,7 +1,7 @@
 # Picobrainのロゴ
 
-[添付されたPicobrainのロゴ](../assets/logo.png)を、起動画面、メニュー、SDに収録するWindows CE用アイコンに使います。
+[確定版のPicobrainロゴ](../assets/logo.png)を起動画面とメニューに使い、中央の橙色のマークをWindows CE用アイコンに使います。
 
-`python3 tools/icon.py` は、このPNGから32×32のICOと起動画面用の448×130 RGB565を生成します。ロゴは縦横比を保ち、透過部分にロゴと同じ黄色を敷きます。再生成にはPillowが必要です。通常ビルドでは収録済みのファイルを使います。
+プレイ画面は黄色い外枠と紺色のPADを組み合わせ、絵本の見出しと音声オンに緑、ペン欄と選択位置に橙、ペン補正の十字に赤を使っています。メニューは紺地に白文字で、選択中の行は黄色です。 [起動画面](boot.png) [プレイ画面](preview.png) [メニュー](menu.png)
 
-下段のPADは実機の写真を参考に、濃い青紫と淡いグレーのドットを組み合わせています。外枠にはロゴの黄色を使っています。[HPC-0008の実機写真](https://auctions.yahoo.co.jp/jp/auction/1120733997) [セガ・ピコの比較写真](https://commons.wikimedia.org/wiki/File:Kids_Computer_Pico-01.jpg)
+`python3 tools/icon.py` は、このPNGから32×32のICOと、起動画面用の448×130およびメニュー用の224×65のロゴを生成します。画面用ロゴは縦横比を保ち、透過部分に黄色を敷いてからLCDの転送順にRGB565のランレングスで格納します。再生成にはPillowが必要です。通常ビルドでは収録済みのファイルを使います。

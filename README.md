@@ -1,6 +1,6 @@
 # Picobrain
 
-<img src="assets/logo.png" width="320" alt="黄色い背景に黒いPicobrainのロゴ">
+<img src="assets/logo.png" width="320" alt="紺地に黄・緑・赤・橙・白のPicobrainロゴ">
 
 **SHARP Brain PW-SH5 で遊ぶ、セガ・ピコのベアメタルエミュレーター。**
 

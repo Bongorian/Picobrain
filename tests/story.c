@@ -70,7 +70,7 @@ int main(void)
     assert(page_move(3, KEY_PREV | KEY_NEXT) == 3);
 
     view_boot(fb);
-    assert(pixel(0, 0) == 0xfe40 && pixel(479, 853) == 0xfe40);
+    assert(pixel(0, 0) == 0xfe60 && pixel(479, 853) == 0xfe60);
     assert(pixel(196, 430) != pixel(0, 0));
     view_background(fb, LAUNCH_STORY);
     input[0] = 0x1234;
@@ -115,16 +115,18 @@ int main(void)
         for (unsigned y = 0; y < TV_H; ++y)
             assert(packed[x*TV_H+y] == source.pixels[source.y + y*source.h/TV_H]
                          [source.x + (TV_W-1-x)*source.w/TV_W]);
-    source.h = 222; /* The native image starts on a halfword in the full frame. */
-    view_video_native(packed, &source);
-    view_video_scaled(tv, LCD_W, &source, DISPLAY_NATIVE);
-    struct Rect native = view_native_area(&source);
-    for (unsigned x = 0; x < native.w; ++x)
-        for (unsigned y = 0; y < native.h; ++y) {
-            uint16_t expected = source.pixels[source.y+y][source.x+x];
-            assert(packed[(native.w-1-x)*native.h+y] == expected);
-            assert(pixel(native.x+x, native.y+y) == expected);
-        }
-    assert(pixel(TV_X, TV_Y) == 0x10a2);
+    /* Native compositing shares the fast rotation when the viewport is word aligned. */
+    for (source.h = 222; source.h <= 224; source.h += 2) {
+        view_video_native(packed, &source);
+        view_video_scaled(tv, LCD_W, &source, DISPLAY_NATIVE);
+        struct Rect native = view_native_area(&source);
+        for (unsigned x = 0; x < native.w; ++x)
+            for (unsigned y = 0; y < native.h; ++y) {
+                uint16_t expected = source.pixels[source.y+y][source.x+x];
+                assert(packed[(native.w-1-x)*native.h+y] == expected);
+                assert(pixel(native.x+x, native.y+y) == expected);
+            }
+    }
+    assert(pixel(TV_X, TV_Y) == 0x08a8);
     puts("Story pack, rotated video, pen surfaces and page keys: OK");
 }

@@ -1,0 +1,84 @@
+--- a/pico/draw_arm.S
++++ b/pico/draw_arm.S
+@@ -320,0 +321,25 @@
++@ Write eight indices, keeping the destination register fixed for the strip loop.
++.macro FillSolidTile loop
++    and     r4, r2, #0xf
++    and     r7, r3, #0xf0
++    orr     r4, r7, r4
++    orr     r4, r4, r4, lsl #8
++    tst     r1, #3
++    bne     0f
++    orr     r4, r4, r4, lsl #16
++    str     r4, [r1]
++    str     r4, [r1, #4]
++    b       \loop
++0:
++    tst     r1, #1
++    addne   r7, r1, #1
++    moveq   r7, r1
++    strneb  r4, [r1]
++    strh    r4, [r7]
++    strh    r4, [r7, #2]
++    strh    r4, [r7, #4]
++    streqh  r4, [r1, #6]
++    strneb  r4, [r1, #7]
++    b       \loop
++.endm
++
+@@ -540,11 +565 @@
+-    and     r4, r2, #0xf
+-    orr     r4, r3, r4
+-    orr     r4, r4, r4, lsl #8
+-    tst     r1, #1             @ not aligned?
+-    strneb  r4, [r1], #1
+-    streqh  r4, [r1], #2
+-    strh    r4, [r1], #2
+-    strh    r4, [r1], #2
+-    strh    r4, [r1], #2
+-    strneb  r4, [r1], #1       @ have a remaining unaligned pixel?
+-    b       .dsloop_subr1
++    FillSolidTile .dsloop
+@@ -607,0 +623 @@
++    add     r12, lr, r12      @ base of the name table
+@@ -660,0 +677 @@
++    mvn     r11, #0              @ no cached VSRAM row
+@@ -666 +683 @@
+-    @ r1=pd+dx r2=pack r6=hc r9=prevcode r11=HighCol r12=nametab lr=vram
++    @ r1=pd+dx r2=pack r6=hc r9=prevcode r11=last vscroll r12=nametab lr=vram
+@@ -679,0 +697 @@
++    mov     r11, r7
+@@ -690,0 +709,2 @@
++    sub     r12, r12, r3, lsr #15  @ leave the previous name-table row
++    add     r12, r12, r4, lsl #1  @ point to the current row
+@@ -712,0 +733,3 @@
++    cmp     r7, r11
++    beq     0f
++    mov     r11, r7
+@@ -723,0 +747,2 @@
++    sub     r12, r12, r3, lsr #15  @ leave the previous name-table row
++    add     r12, r12, r4, lsl #1  @ point to the current row
+@@ -728,3 +753,2 @@
+-    add     r7, lr, r7, lsl #1    @ PicoMem.vram+((tilex&ts->xmask) as halfwords)
+-    add     r7, r7, r3, lsr #15
+-    ldrh    r7, [r7, r12]         @ r7=code (int, but from unsigned, no sign extend)
++    add     r7, r12, r7, lsl #1  @ tile address within the cached row
++    ldrh    r7, [r7]             @ tile code
+@@ -777,11 +801 @@
+-    and     r4, r2, #0xf
+-    orr     r4, r3, r4
+-    orr     r4, r4, r4, lsl #8
+-    tst     r1, #1             @ not aligned?
+-    strneb  r4, [r1], #1
+-    streqh  r4, [r1], #2
+-    strh    r4, [r1], #2
+-    strh    r4, [r1], #2
+-    strh    r4, [r1], #2
+-    strneb  r4, [r1], #1       @ have a remaining unaligned pixel?
+-    b       .dsloop_vs_subr1
++    FillSolidTile .dsloop_vs
+@@ -795 +809,3 @@
+-    sub     r7, r1, r11
++    ldr     r7, [sp, #9*4]       @ est
++    ldr     r7, [r7, #OFS_EST_HighCol]
++    sub     r7, r1, r7

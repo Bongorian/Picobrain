@@ -1,22 +1,25 @@
 """Generate the firmware logo and Windows CE icon from the Picobrain mark."""
 from pathlib import Path
 import struct
+from itertools import groupby
 
 from PIL import Image
 
-from pack import rgb565
-
 ASSETS = Path(__file__).resolve().parents[1] / "assets"
-BG = (255, 201, 0)
+YELLOW = (255, 207, 0)
+NAVY = (32, 42, 120)
 BOOT_SIZE = (448, 130)
+MENU_SIZE = (224, 65)
 
 
 def ce_icon(image):
     # Traditional ICO DIB data with a one-bit AND mask for Windows CE.
     size = 32
-    icon = Image.new("RGBA", (size, size), BG + (255,))
-    image.thumbnail((size, size), Image.Resampling.LANCZOS)
-    icon.alpha_composite(image, ((size-image.width)//2, (size-image.height)//2))
+    icon = Image.new("RGBA", (size, size), NAVY + (255,))
+    # Keep the ring and the small ピコ lettering legible on the launcher.
+    emblem = image.crop((image.width*241//744, image.height*57//216,
+                        image.width*339//744, image.height*155//216))
+    icon.alpha_composite(emblem.resize(icon.size, Image.Resampling.LANCZOS))
     pixels = bytearray()
     mask = bytearray()
     for y in range(size-1, -1, -1):
@@ -32,10 +35,23 @@ def ce_icon(image):
     return struct.pack("<HHHBBBBHHII", 0, 1, 1, size, size, 0, 0, 1, 32, len(dib), 22) + dib
 
 
+def mark_runs(image, size):
+    """Encode RGB565 runs in LCD order, with every column independently bounded."""
+    bg = Image.new("RGBA", size, YELLOW + (255,))
+    bg.alpha_composite(image.resize(size, Image.Resampling.LANCZOS))
+    pixels = bg.load()
+    runs = bytearray()
+    for x in range(size[0]-1, -1, -1):
+        column = ((r>>3)<<11 | (g>>2)<<5 | b>>3
+                  for r, g, b, _ in (pixels[x, y] for y in range(size[1])))
+        for color, group in groupby(column):
+            runs.extend(struct.pack("<HH", sum(1 for _ in group), color))
+    return runs
+
+
 if __name__ == "__main__":
     with Image.open(ASSETS / "logo.png") as source:
         icon = source.convert("RGBA")
-    (ASSETS / "Picobrain.ico").write_bytes(ce_icon(icon.copy()))
-    bg = Image.new("RGBA", BOOT_SIZE, BG + (255,))
-    bg.alpha_composite(icon.resize(bg.size, Image.Resampling.LANCZOS))
-    (ASSETS / "boot-mark.rgb565").write_bytes(rgb565(bg.convert("RGB").getdata()))
+    (ASSETS / "Picobrain.ico").write_bytes(ce_icon(icon))
+    (ASSETS / "boot-mark.rle565").write_bytes(mark_runs(icon, BOOT_SIZE))
+    (ASSETS / "menu-mark.rle565").write_bytes(mark_runs(icon, MENU_SIZE))

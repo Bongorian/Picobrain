@@ -1,0 +1,62 @@
+--- a/pico/pico_cmn.c
++++ b/pico/pico_cmn.c
+@@ -43,0 +44,3 @@
++#ifdef PICO_ONLY_BUILD
++    SekExecM68k(cyc_do);
++#else
+@@ -55,0 +59 @@
++#endif
+@@ -84,0 +89 @@
++#ifndef PICO_ONLY_BUILD
+@@ -99,0 +105,3 @@
++#else
++#define SyncCPUs(cycles) ((void)0)
++#endif
+@@ -113,0 +122 @@
++#ifndef PICO_ONLY_BUILD
+@@ -117,0 +127 @@
++#endif
+@@ -124,0 +135 @@
++#ifndef PICO_ONLY_BUILD
+@@ -127,0 +139 @@
++#endif
+@@ -142,0 +155 @@
++#ifndef PICO_ONLY_BUILD
+@@ -143,0 +157 @@
++#endif
+@@ -157,0 +172 @@
++#ifndef PICO_ONLY_BUILD
+@@ -158,0 +174 @@
++#endif
+@@ -166,0 +183 @@
++#ifndef PICO_ONLY_BUILD
+@@ -181,0 +199 @@
++#endif
+@@ -214,0 +233 @@
++#ifndef PICO_ONLY_BUILD
+@@ -215,0 +235 @@
++#endif
+@@ -261,0 +282 @@
++#ifndef PICO_ONLY_BUILD
+@@ -267,0 +289 @@
++#endif
+@@ -274,0 +297 @@
++#ifndef PICO_ONLY_BUILD
+@@ -277,0 +301 @@
++#endif
+@@ -285,0 +310 @@
++#ifndef PICO_ONLY_BUILD
+@@ -286,0 +312 @@
++#endif
+@@ -303,0 +330 @@
++#ifndef PICO_ONLY_BUILD
+@@ -313,0 +341 @@
++#endif
+@@ -326,0 +355 @@
++#ifndef PICO_ONLY_BUILD
+@@ -327,0 +357 @@
++#endif
+@@ -352,0 +383 @@
++#ifndef PICO_ONLY_BUILD
+@@ -354,0 +386 @@
++#endif

@@ -1,36 +1,83 @@
 #include "view.h"
 
 enum {
-    CASE = 0xfe40, INK = 0x10a2, SURFACE = 0xffbb, RIM = 0x2982,
-    TEXT = INK, SUBTLE = 0x51e0, ACCENT = 0xfc44, CORAL = 0xa900,
-    PAPER = 0xffdf, PAPER_EDGE = 0xef1a, GUTTER = 0xc5eb,
-    GRID = 0xb5bd, PAD = 0x2970, WHITE = 0xffff, GREEN = 0x2ba8,
-    LOGO_W = 448, LOGO_H = 130,
+    YELLOW = 0xfe60, NAVY = 0x214f, ORANGE = 0xf420, RED = 0xf1c2,
+    GREEN = 0x052a, WHITE = 0xffff,
+    INK = 0x08a8, RIM = 0x4251, PAPER = 0xef7f, PAPER_EDGE = 0xce9d,
+    GUTTER = 0xb5dc, GRID = 0x52d4,
+    LOGO_W = 448, LOGO_H = 130, MENU_LOGO_W = 224, MENU_LOGO_H = 65,
 };
 
 const struct Rect view_screen = {0, 0, PORTRAIT_W, PORTRAIT_H};
 const struct Rect view_tv = {TV_X, TV_Y, TV_W, TV_H};
 const struct Rect view_spread = {BOOK_X-2, 316, BOOK_W+4, BOOK_Y+BOOK_H+4-316};
 const struct Rect view_sound = {338, 594, 128, 19};
-extern const uint16_t boot_mark[LOGO_H][LOGO_W];
+struct ColorRun { uint16_t length, color; };
+extern const struct ColorRun boot_mark[], menu_mark[];
+
+#ifdef __arm__
+static __attribute__((noinline)) void fill_blocks(uint16_t *out, unsigned blocks, uint32_t pair)
+{
+    /* Four aligned words per STM keep solid fills off the per-pixel path. */
+    __asm__ volatile(
+        "mov r4, %[pair]\n\t"
+        "mov r5, %[pair]\n\t"
+        "mov r6, %[pair]\n\t"
+        "mov r7, %[pair]\n"
+        "1: stmia %[out]!, {r4-r7}\n\t"
+        "subs %[blocks], %[blocks], #1\n\t"
+        "bne 1b"
+        : [out] "+&r"(out), [blocks] "+&r"(blocks)
+        : [pair] "r"(pair)
+        : "r4", "r5", "r6", "r7", "cc", "memory");
+}
+#endif
+
+static inline void fill_pixels(uint16_t *out, unsigned count, uint16_t color)
+{
+    if (count && ((uintptr_t)out & 2u)) {
+        *out++ = color;
+        --count;
+    }
+    if (count >= 2) {
+        const uint32_t pair = (uint32_t)color << 16 | color;
+#ifdef __arm__
+        if (count >= 32) {
+            unsigned blocks = count / 8;
+            fill_blocks(out, blocks, pair);
+            out += 8 * blocks;
+            count %= 8;
+        }
+#endif
+        uint16_t *aligned = __builtin_assume_aligned(out, 4);
+        for (unsigned i = 0; i+1 < count; i += 2)
+            __builtin_memcpy(aligned + i, &pair, sizeof pair);
+    }
+    if (count & 1) out[count-1] = color;
+}
 
 static void box(uint16_t *fb, unsigned x, unsigned y, unsigned w, unsigned h, uint16_t color)
 {
     uint16_t *start = fb + landscape_index(x + w - 1, y);
-    const uint32_t pair = (uint32_t)color << 16 | color;
-    for (unsigned col = 0; col < w; ++col) {
-        uint16_t *row = start + (size_t)col * LCD_W;
-        unsigned length = h;
-        if (length && ((uintptr_t)row & 2)) {
-            *row++ = color;
-            --length;
-        }
-        if (length >= 2) {
-            uint16_t *aligned = __builtin_assume_aligned(row, 4);
-            for (unsigned i = 0; i+1 < length; i += 2)
-                __builtin_memcpy(aligned + i, &pair, sizeof pair);
-        }
-        if (length & 1) row[length-1] = color;
+    if (h == LCD_W) {
+        fill_pixels(start, w*h, color);
+        return;
+    }
+    for (unsigned col = 0; col < w; ++col, start += LCD_W)
+        fill_pixels(start, h, color);
+}
+
+static void mark(uint16_t *fb, unsigned x, unsigned y, unsigned w, unsigned h,
+                 const struct ColorRun *run)
+{
+    uint16_t *column = fb + landscape_index(x + w - 1, y);
+    for (unsigned i = 0; i < w; ++i, column += LCD_W) {
+        unsigned drawn = 0;
+        do {
+            if (run->color != YELLOW)
+                fill_pixels(column + drawn, run->length, run->color);
+            drawn += run++->length;
+        } while (drawn < h);
     }
 }
 
@@ -102,36 +149,40 @@ static void centered(uint16_t *fb, unsigned y, const char *s, uint16_t color, un
 
 void view_boot(uint16_t *fb)
 {
-    box(fb, 0, 0, PORTRAIT_W, PORTRAIT_H, CASE);
-    image(fb, &boot_mark[0][0], (PORTRAIT_W-LOGO_W)/2, (PORTRAIT_H-LOGO_H)/2, LOGO_W, LOGO_H);
-    centered(fb, 527, "CHECKING CARTRIDGE", SUBTLE, 2);
+    box(fb, 0, 0, PORTRAIT_W, PORTRAIT_H, YELLOW);
+    mark(fb, (PORTRAIT_W-LOGO_W)/2, (PORTRAIT_H-LOGO_H)/2, LOGO_W, LOGO_H, boot_mark);
+    centered(fb, 527, "CHECKING CARTRIDGE", NAVY, 2);
 }
 
 void view_background(uint16_t *fb, enum LaunchMode mode)
 {
-    box(fb, 0, 0, PORTRAIT_W, PORTRAIT_H, CASE);
-    box(fb, TV_X-8, TV_Y-6, TV_W+16, TV_H+11, RIM);
+    box(fb, 0, 0, PORTRAIT_W, PORTRAIT_H, YELLOW);
+    box(fb, TV_X-8, TV_Y-6, TV_W+16, TV_H+11, NAVY);
     box(fb, TV_X-6, TV_Y-4, TV_W+12, TV_H+7, INK);
     box(fb, TV_X, TV_Y, TV_W, TV_H, INK);
     if (mode < LAUNCH_DEMO) {
-        centered(fb, 105, mode == LAUNCH_INVALID ? "CARTRIDGE ERROR" : "INSERT CARTRIDGE", WHITE, 3);
+        centered(fb, 105, mode == LAUNCH_INVALID ? "CARTRIDGE ERROR" : "INSERT CARTRIDGE",
+                 mode == LAUNCH_INVALID ? ORANGE : WHITE, 3);
         centered(fb, 153, "OPEN THE ROM LIBRARY", PAPER, 2);
         centered(fb, 178, "PRESS BACK", PAPER, 2);
     }
-    label(fb, PAD_X, 597, "PEN TABLET", TEXT, 2);
+    box(fb, PAD_X-2, 590, PAD_W+4, PAD_Y-590, NAVY);
+    box(fb, PAD_X+5, 597, 3, 14, ORANGE);
+    label(fb, PAD_X+15, 597, "PEN TABLET", WHITE, 2);
     view_audio(fb, false);
     if (mode == LAUNCH_RECOVERY || mode == LAUNCH_DEMO)
-        label(fb, 155, 597, mode == LAUNCH_RECOVERY ? "STORY ERROR / DEMO" : "DEMO",
-              mode == LAUNCH_RECOVERY ? CORAL : SUBTLE, 1);
+        label(fb, 166, 600, mode == LAUNCH_RECOVERY ? "STORY ERROR / DEMO" : "DEMO",
+              mode == LAUNCH_RECOVERY ? ORANGE : GUTTER, 1);
 }
 
 void view_book(uint16_t *fb, const uint16_t *page, unsigned number)
 {
     const char count[] = {'0',(char)('0'+number),' ','/',' ','0','6',0};
-    box(fb, view_spread.x, 316, view_spread.w, BOOK_Y-316, CASE);
-    label(fb, BOOK_X, 318, "STORYBOOK", TEXT, 2);
-    label(fb, 379, 318, count, SUBTLE, 2);
-    box(fb, BOOK_X-2, BOOK_Y, BOOK_W+4, BOOK_H+4, RIM);
+    box(fb, view_spread.x, 316, view_spread.w, BOOK_Y-316, NAVY);
+    box(fb, BOOK_X+5, 318, 3, 14, GREEN);
+    label(fb, BOOK_X+15, 318, "STORYBOOK", WHITE, 2);
+    label(fb, 379, 318, count, YELLOW, 2);
+    box(fb, BOOK_X-2, BOOK_Y, BOOK_W+4, BOOK_H+4, NAVY);
     box(fb, BOOK_X+1, BOOK_Y+BOOK_H, BOOK_W-2, 3, PAPER_EDGE);
     if (!page) {
         box(fb, BOOK_X, BOOK_Y, BOOK_W, BOOK_H, PAPER_EDGE);
@@ -145,15 +196,15 @@ void view_book(uint16_t *fb, const uint16_t *page, unsigned number)
 
 void view_pad(uint16_t *fb)
 {
-    box(fb, PAD_X-2, PAD_Y-2, PAD_W+4, PAD_H+4, RIM);
-    box(fb, PAD_X, PAD_Y, PAD_W, PAD_H, PAD);
+    box(fb, PAD_X-2, PAD_Y, PAD_W+4, PAD_H+4, NAVY);
+    box(fb, PAD_X, PAD_Y, PAD_W, 1, RIM);
     for (unsigned x = PAD_X + 37; x < PAD_X + PAD_W - 30; x += 63)
         for (unsigned y = PAD_Y + 29; y < PAD_Y + PAD_H - 23; y += 55)
             box(fb, x, y, 2, 2, GRID);
     for (unsigned x = PAD_X + 9; x < PAD_X + PAD_W; x += PAD_W - 24) {
         for (unsigned y = PAD_Y + 9; y < PAD_Y + PAD_H; y += PAD_H - 24) {
-            box(fb, x, y, 6, 1, PAPER);
-            box(fb, x, y, 1, 6, PAPER);
+            box(fb, x, y, 6, 1, PAPER_EDGE);
+            box(fb, x, y, 1, 6, PAPER_EDGE);
         }
     }
 }
@@ -254,65 +305,19 @@ struct Rect view_native_area(const struct Video *v)
     return (struct Rect){TV_X + (TV_W-v->w)/2, TV_Y + (TV_H-v->h)/2, v->w, v->h};
 }
 
-static void video_map(uint16_t *out, unsigned stride, const struct Video *v,
-                      enum DisplayMode mode, bool packed)
+static bool rotate_native(uint16_t *out, unsigned stride, const struct Video *v)
 {
-    static unsigned ax, ay, aw, ah;
-    static enum DisplayMode previous;
-    static const struct Video *source;
-    static uint16_t source_x[TV_W];
-    static const uint16_t *rows[TV_H];
-    unsigned width = mode == DISPLAY_NATIVE ? v->w : TV_W;
-    unsigned height = mode == DISPLAY_NATIVE ? v->h : TV_H;
-    if (!width || !height || !v->w || !v->h) return;
-    if (source != v || ax != v->x || ay != v->y || aw != v->w || ah != v->h || previous != mode) {
-        ax = v->x; ay = v->y; aw = v->w; ah = v->h;
-        source = v;
-        previous = mode;
-        unsigned crop_x = mode == DISPLAY_ZOOM ? aw/20 : 0;
-        unsigned crop_y = mode == DISPLAY_ZOOM ? ah/20 : 0;
-        for (unsigned x = 0; x < width; ++x)
-            source_x[x] = ax + crop_x + (width-1-x)*(aw-2*crop_x)/width;
-        for (unsigned y = 0; y < height; ++y)
-            rows[y] = v->pixels[ay + crop_y + y*(ah-2*crop_y)/height];
-    }
-    if (mode == DISPLAY_NATIVE && !packed) {
-        unsigned left = (TV_W-width+1)/2, top = (TV_H-height)/2;
-        for (unsigned x = 0; x < TV_W; ++x) {
-            uint16_t *column = out + stride*x;
-            if (x < left || x >= left+width) {
-                for (unsigned y = 0; y < TV_H; ++y) column[y] = INK;
-            } else {
-                for (unsigned y = 0; y < top; ++y) column[y] = INK;
-                for (unsigned y = top+height; y < TV_H; ++y) column[y] = INK;
-            }
-        }
-        out += stride*left + top;
-    }
-    video_rows(out, stride, source_x, rows, width, height);
-}
-
-void view_video_scaled(uint16_t *out, unsigned stride, const struct Video *v,
-                       enum DisplayMode mode)
-{
-    video_map(out, stride, v, mode, false);
-}
-
-void view_video_native(uint16_t *out, const struct Video *v)
-{
-    if ((v->x | v->h) & 1u || (v->w & 3u) || ((uintptr_t)out & 3u)) {
-        video_map(out, v->h, v, DISPLAY_NATIVE, true);
-        return;
-    }
+    if ((v->x | v->h | stride) & 1u || (v->w & 3u) || ((uintptr_t)out & 3u))
+        return false;
 
     /* Native pixels are consecutive. Transpose two rows of four pixels
        using aligned words and start at the right of the source for rotation. */
-    for (unsigned x = 0; x < v->w; x += 4, out += 4*v->h) {
+    for (unsigned x = 0; x < v->w; x += 4, out += 4*stride) {
         const unsigned col = v->x+v->w-4-x;
         uint32_t *a = __builtin_assume_aligned(out, 4);
-        uint32_t *b = __builtin_assume_aligned(out + v->h, 4);
-        uint32_t *c = __builtin_assume_aligned(out + 2*v->h, 4);
-        uint32_t *d = __builtin_assume_aligned(out + 3*v->h, 4);
+        uint32_t *b = __builtin_assume_aligned(out + stride, 4);
+        uint32_t *c = __builtin_assume_aligned(out + 2*stride, 4);
+        uint32_t *d = __builtin_assume_aligned(out + 3*stride, 4);
         const uint16_t (*row)[VIDEO_W] = &v->pixels[v->y];
         for (unsigned pairs = v->h/2; pairs; --pairs, row += 2) {
             uint32_t top[2], bottom[2];
@@ -328,6 +333,64 @@ void view_video_native(uint16_t *out, const struct Video *v)
             __builtin_memcpy(d++, &pd, sizeof pd);
         }
     }
+    return true;
+}
+
+static void video_map(uint16_t *out, unsigned stride, const struct Video *v,
+                      enum DisplayMode mode)
+{
+    static unsigned ax, ay, aw, ah;
+    static enum DisplayMode previous;
+    static const struct Video *source;
+    static uint16_t source_x[TV_W];
+    static const uint16_t *rows[TV_H];
+    unsigned width = mode == DISPLAY_NATIVE ? v->w : TV_W;
+    unsigned height = mode == DISPLAY_NATIVE ? v->h : TV_H;
+    if (source != v || ax != v->x || ay != v->y || aw != v->w || ah != v->h || previous != mode) {
+        ax = v->x; ay = v->y; aw = v->w; ah = v->h;
+        source = v;
+        previous = mode;
+        unsigned crop_x = mode == DISPLAY_ZOOM ? aw/20 : 0;
+        unsigned crop_y = mode == DISPLAY_ZOOM ? ah/20 : 0;
+        for (unsigned x = 0; x < width; ++x)
+            source_x[x] = ax + crop_x + (width-1-x)*(aw-2*crop_x)/width;
+        for (unsigned y = 0; y < height; ++y)
+            rows[y] = v->pixels[ay + crop_y + y*(ah-2*crop_y)/height];
+    }
+    video_rows(out, stride, source_x, rows, width, height);
+}
+
+static void compose_native(uint16_t *out, unsigned stride, const struct Video *v)
+{
+    const unsigned left = (TV_W-v->w+1)/2, top = (TV_H-v->h)/2;
+    for (unsigned x = 0; x < TV_W; ++x) {
+        uint16_t *column = out + stride*x;
+        if (x < left || x >= left+v->w) {
+            fill_pixels(column, TV_H, INK);
+        } else {
+            fill_pixels(column, top, INK);
+            fill_pixels(column + top + v->h, TV_H-top-v->h, INK);
+        }
+    }
+    out += stride*left + top;
+    if (!rotate_native(out, stride, v))
+        video_map(out, stride, v, DISPLAY_NATIVE);
+}
+
+void view_video_scaled(uint16_t *out, unsigned stride, const struct Video *v,
+                       enum DisplayMode mode)
+{
+    if (!v->w || !v->h) return;
+    if (mode == DISPLAY_NATIVE)
+        compose_native(out, stride, v);
+    else
+        video_map(out, stride, v, mode);
+}
+
+void view_video_native(uint16_t *out, const struct Video *v)
+{
+    if (v->w && v->h && !rotate_native(out, v->h, v))
+        video_map(out, v->h, v, DISPLAY_NATIVE);
 }
 
 void view_video(uint16_t *out, unsigned stride, const struct Video *v)
@@ -340,56 +403,55 @@ void view_calibration(uint16_t *fb, unsigned step, const char *status)
     static const struct Point targets[] = {{CAL_LEFT, CAL_TOP}, {CAL_RIGHT, CAL_TOP},
                                             {CAL_LEFT, CAL_BOTTOM}};
     const struct Point p = targets[step];
-    box(fb, 0, 0, PORTRAIT_W, PORTRAIT_H, CASE);
-    centered(fb, 42, "CALIBRATE PEN", TEXT, 3);
-    box(fb, p.x-14, p.y-14, 29, 29, RIM);
-    box(fb, p.x-11, p.y-1, 23, 3, ACCENT);
-    box(fb, p.x-1, p.y-11, 3, 23, ACCENT);
-    centered(fb, 801, status ? status : "TAP THE CROSS / BACK TO CANCEL", TEXT, 2);
+    box(fb, 0, 0, PORTRAIT_W, PORTRAIT_H, NAVY);
+    centered(fb, 42, "CALIBRATE PEN", YELLOW, 3);
+    box(fb, p.x-14, p.y-14, 29, 29, WHITE);
+    box(fb, p.x-11, p.y-1, 23, 3, RED);
+    box(fb, p.x-1, p.y-11, 3, 23, RED);
+    centered(fb, 801, status ? status : "TAP THE CROSS / BACK TO CANCEL", WHITE, 2);
 }
 
 void view_menu(uint16_t *fb, const struct MenuView *menu)
 {
-    box(fb, 0, 0, PORTRAIT_W, PORTRAIT_H, CASE);
-    for (unsigned x = 0; x < LOGO_W/2; ++x) {
-        uint16_t *out = fb + landscape_index((PORTRAIT_W-LOGO_W/2)/2+x, 5);
-        for (unsigned y = 0; y < LOGO_H/2; ++y)
-            out[y] = boot_mark[2*y][2*x];
-    }
-    centered(fb, 75, menu->title, TEXT, 3);
-    if (menu->cartridge) centered(fb, 105, menu->cartridge, SUBTLE, 2);
+    box(fb, 0, 0, PORTRAIT_W, PORTRAIT_H, NAVY);
+    box(fb, 0, 0, PORTRAIT_W, 70, YELLOW);
+    mark(fb, (PORTRAIT_W-MENU_LOGO_W)/2, 2, MENU_LOGO_W, MENU_LOGO_H, menu_mark);
+    centered(fb, 78, menu->title, WHITE, 3);
+    if (menu->cartridge) centered(fb, 107, menu->cartridge, PAPER_EDGE, 2);
     unsigned step = menu->root ? MENU_HOME_STEP : MENU_ROW_STEP;
     for (unsigned i = 0; i < menu->count; ++i) {
         unsigned y = MENU_ROW_TOP + i*step;
         bool selected = i == menu->selected;
         unsigned height = step-6;
         unsigned text_y = y + (height-14)/2;
-        box(fb, 20, y, 440, height, selected ? RIM : SURFACE);
-        if (selected) box(fb, 20, y, 4, height, ACCENT);
-        label(fb, 36, text_y, menu->labels[i], selected ? WHITE : TEXT, 2);
-        if (menu->values[i]) label(fb, 314, text_y, menu->values[i], selected ? PAPER : SUBTLE, 2);
+        box(fb, 20, y, 440, height, selected ? YELLOW : RIM);
+        if (selected) box(fb, 20, y, 5, height, ORANGE);
+        label(fb, 36, text_y, menu->labels[i], selected ? INK : WHITE, 2);
+        if (menu->values[i])
+            label(fb, 314, text_y, menu->values[i], selected ? NAVY : PAPER, 2);
     }
     if (menu->status) {
         box(fb, 20, 688, 440, 46, INK);
-        label(fb, 36, 704, menu->status, ACCENT, 2);
+        box(fb, 20, 688, 5, 46, ORANGE);
+        label(fb, 36, 704, menu->status, WHITE, 2);
     }
     if (!menu->root) {
         box(fb, 20, 774, 150, 54, RIM);
         label(fb, 39, 794, "BACK", WHITE, 2);
     }
     if (menu->prev) {
-        box(fb, 182, 774, 127, 54, SURFACE);
-        label(fb, 218, 794, "PREV", TEXT, 2);
+        box(fb, 182, 774, 127, 54, RIM);
+        label(fb, 218, 794, "PREV", WHITE, 2);
     }
     if (menu->next) {
-        box(fb, 321, 774, 139, 54, SURFACE);
-        label(fb, 365, 794, "NEXT", TEXT, 2);
+        box(fb, 321, 774, 139, 54, RIM);
+        label(fb, 365, 794, "NEXT", WHITE, 2);
     }
 }
 
 void view_audio(uint16_t *fb, bool audible)
 {
-    box(fb, view_sound.x, view_sound.y, view_sound.w, view_sound.h, CASE);
-    box(fb, 347, 602, 4, 4, audible ? GREEN : SUBTLE);
-    label(fb, 358, 597, audible ? "SOUND ON" : "SOUND OFF", TEXT, 2);
+    box(fb, view_sound.x, view_sound.y, view_sound.w, view_sound.h, NAVY);
+    box(fb, 347, 601, 6, 6, audible ? GREEN : GRID);
+    label(fb, 358, 597, audible ? "SOUND ON" : "SOUND OFF", WHITE, 2);
 }

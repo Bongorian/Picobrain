@@ -1,0 +1,43 @@
+--- a/pico/pico/xpcm.c
++++ b/pico/pico/xpcm.c
+@@ -24,0 +25,3 @@
++#ifdef PICO_ONLY_BUILD
++#include "emulator.h"
++#endif
+@@ -85,4 +88,18 @@
+-} filters[4];
+-static struct iir2 *filter; // currently selected filter
+-
+-
++};
++#ifdef PICO_ONLY_BUILD
++_Static_assert(AUDIO_RATE == 44100, "recompute the filter coefficients for this rate");
++// The upstream Q16 Butterworth coefficients at 44.1 kHz, from the
++// cutoffs 0, 3000, 4500 and 7500 Hz. The decoder and filter math are shared.
++static const struct iir2 filters[4] = {
++  {{0, 0}, 0},
++  {{92242, -35825}, 2279},
++  {{73821, -26578}, 4573},
++  {{38952, -15383}, 10491},
++};
++#else
++static struct iir2 filters[4];
++#endif
++static const struct iir2 *filter; // currently selected filter
++
++
++#ifndef PICO_ONLY_BUILD
+@@ -106 +123,2 @@
+-static int PicoPicoFilterApply(struct iir2 *iir, int sample)
++#endif
++static int PicoPicoFilterApply(const struct iir2 *iir, int sample)
+@@ -147,0 +166,3 @@
++#ifdef PICO_ONLY_BUILD
++  s32 nextstep = ((u64)AUDIO_RATE<<16)/ADPCM_CLOCK;
++#else
+@@ -148,0 +170 @@
++#endif
+@@ -158,0 +181 @@
++#ifndef PICO_ONLY_BUILD
+@@ -163,0 +187 @@
++#endif
