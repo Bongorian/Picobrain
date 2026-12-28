@@ -1,11 +1,17 @@
 #include "view.h"
-#include <string.h>
 
 enum {
-    CASE = 0x1927, INK = 0x1064, FRAME = 0x326c, PALE = 0xf712,
-    PAPER = 0xff38, PAPER_SHADE = 0xe6b1, FOLD = 0x9c4c,
-    PAD = 0x2149, GRID = 0x2a0c, ACCENT = 0x7fe9, TEXT = 0xdedb,
+    CASE = 0x10a6, INK = 0x0945, SURFACE = 0x18e9, RIM = 0x330e,
+    TEXT = 0xff9a, SUBTLE = 0x9cda, ACCENT = 0x36d6, CORAL = 0xfb4a,
+    PAPER = 0xff79, PAPER_EDGE = 0xdea9, GUTTER = 0xb50f,
+    GRID = 0x2aad, PAD = 0x192a,
 };
+
+const struct Rect view_screen = {0, 0, PORTRAIT_W, PORTRAIT_H};
+const struct Rect view_tv = {TV_X, TV_Y, TV_W, TV_H};
+const struct Rect view_spread = {BOOK_X-2, 316, BOOK_W+4, BOOK_Y+BOOK_H+4-316};
+const struct Rect view_sound = {338, 594, 128, 19};
+extern const uint16_t boot_mark[128][128];
 
 static void box(uint16_t *fb, unsigned x, unsigned y, unsigned w, unsigned h, uint16_t color)
 {
@@ -13,6 +19,16 @@ static void box(uint16_t *fb, unsigned x, unsigned y, unsigned w, unsigned h, ui
     for (unsigned col = 0; col < w; ++col) {
         uint16_t *row = start + (size_t)col * LCD_W;
         for (unsigned i = 0; i < h; ++i) row[i] = color;
+    }
+}
+
+static void image(uint16_t *fb, const uint16_t *pixels, unsigned x, unsigned y,
+                  unsigned width, unsigned height)
+{
+    for (unsigned column = 0; column < width; ++column) {
+        uint16_t *out = fb + landscape_index(x+column, y);
+        const uint16_t *in = pixels + column;
+        for (unsigned row = 0; row < height; ++row, in += width) out[row] = *in;
     }
 }
 
@@ -40,10 +56,14 @@ static const uint8_t glyphs[][5] = {
 
 static void label(uint16_t *fb, unsigned x, unsigned y, const char *s, uint16_t color, unsigned size)
 {
+    static const uint8_t dot[] = {0,0,0x60,0x60,0};
+    static const uint8_t slash[] = {0x60,0x18,0x06,1,0};
     for (; *s; ++s, x += 6 * size) {
         const uint8_t *g;
         if (*s >= '0' && *s <= '9') g = glyphs[*s - '0'];
         else if (*s >= 'A' && *s <= 'Z') g = glyphs[*s - 'A' + 10];
+        else if (*s == '.') g = dot;
+        else if (*s == '/') g = slash;
         else continue;
         for (unsigned i = 0; i < 5; ++i)
             for (unsigned j = 0; j < 7; ++j)
@@ -52,86 +72,141 @@ static void label(uint16_t *fb, unsigned x, unsigned y, const char *s, uint16_t 
     }
 }
 
-void view_background(uint16_t *fb, bool running)
+static void centered(uint16_t *fb, unsigned y, const char *s, uint16_t color, unsigned size)
+{
+    unsigned chars = 0;
+    while (s[chars]) ++chars;
+    label(fb, (PORTRAIT_W - (chars*6-1)*size)/2, y, s, color, size);
+}
+
+void view_boot(uint16_t *fb)
 {
     box(fb, 0, 0, PORTRAIT_W, PORTRAIT_H, CASE);
-    box(fb, TV_X-4, TV_Y-4, TV_W+8, TV_H+8, FRAME);
+    image(fb, &boot_mark[0][0], 176, 252, 128, 128);
+    centered(fb, 403, "PICOBRAIN", TEXT, 5);
+    centered(fb, 454, "CHECKING CARTRIDGE", SUBTLE, 2);
+    box(fb, 196, 497, 88, 2, RIM);
+    box(fb, 196, 497, 27, 2, ACCENT);
+}
+
+void view_background(uint16_t *fb, enum LaunchMode mode)
+{
+    box(fb, 0, 0, PORTRAIT_W, PORTRAIT_H, CASE);
+    box(fb, TV_X-8, TV_Y-6, TV_W+16, TV_H+11, RIM);
+    box(fb, TV_X-6, TV_Y-4, TV_W+12, TV_H+7, INK);
     box(fb, TV_X, TV_Y, TV_W, TV_H, INK);
-    if (!running) {
-        label(fb, 195, 136, "PICO", TEXT, 4);
-        label(fb, 151, 186, "STORY BIN REQUIRED", TEXT, 2);
+    if (mode < LAUNCH_DEMO) {
+        centered(fb, 105, mode == LAUNCH_INVALID ? "CARTRIDGE ERROR" : "INSERT CARTRIDGE", TEXT, 3);
+        centered(fb, 153, mode == LAUNCH_INVALID ? "CHECK STORY.BIN" : "COPY STORY.BIN TO SD", SUBTLE, 2);
+        centered(fb, 178, "THEN RESTART", SUBTLE, 2);
     }
-    label(fb, BOOK_X, 317, "STORYWARE", TEXT, 2);
-    label(fb, PAD_X, 597, "TOUCH PAD", TEXT, 2);
+    label(fb, PAD_X, 597, "PEN TABLET", TEXT, 2);
     view_audio(fb, false);
+    if (mode == LAUNCH_RECOVERY || mode == LAUNCH_DEMO)
+        label(fb, 155, 597, mode == LAUNCH_RECOVERY ? "STORY ERROR / DEMO" : "DEMO",
+              mode == LAUNCH_RECOVERY ? CORAL : SUBTLE, 1);
 }
 
 void view_book(uint16_t *fb, const uint16_t *page, unsigned number)
 {
-    const char count[] = {'P','A','G','E',' ',(char)('0' + number),0};
-    box(fb, 394, 316, 72, 16, CASE);
-    label(fb, 394, 317, count, TEXT, 2);
+    const char count[] = {'0',(char)('0'+number),' ','/',' ','0','6',0};
+    box(fb, view_spread.x, 316, view_spread.w, BOOK_Y-316, CASE);
+    label(fb, BOOK_X, 318, "STORYBOOK", TEXT, 2);
+    label(fb, 302, 318, "Z X", SUBTLE, 2);
+    label(fb, 379, 318, count, ACCENT, 2);
+    box(fb, BOOK_X-2, BOOK_Y, BOOK_W+4, BOOK_H+4, RIM);
+    box(fb, BOOK_X+1, BOOK_Y+BOOK_H, BOOK_W-2, 3, PAPER_EDGE);
     if (!page) {
-        box(fb, BOOK_X, BOOK_Y, BOOK_W, BOOK_H, PAPER_SHADE);
-        box(fb, BOOK_X+4, BOOK_Y+3, BOOK_W/2-4, BOOK_H-9, PAPER);
-        box(fb, BOOK_X+BOOK_W/2, BOOK_Y+3, BOOK_W/2-4, BOOK_H-9, PAPER);
-        box(fb, BOOK_X+BOOK_W/2-1, BOOK_Y+3, 2, BOOK_H-9, FOLD);
-        return;
+        box(fb, BOOK_X, BOOK_Y, BOOK_W, BOOK_H, PAPER_EDGE);
+        box(fb, BOOK_X+4, BOOK_Y+3, BOOK_W/2-5, BOOK_H-8, PAPER);
+        box(fb, BOOK_X+BOOK_W/2+1, BOOK_Y+3, BOOK_W/2-5, BOOK_H-8, PAPER);
+        box(fb, BOOK_X+BOOK_W/2-1, BOOK_Y+3, 2, BOOK_H-8, GUTTER);
+    } else {
+        image(fb, page, BOOK_X, BOOK_Y, BOOK_W, BOOK_H);
     }
-    for (unsigned x = 0; x < BOOK_W; ++x) {
-        uint16_t *out = fb + landscape_index(BOOK_X+x, BOOK_Y);
-        const uint16_t *in = page + x;
-        for (unsigned y = 0; y < BOOK_H; ++y, in += BOOK_W) out[y] = *in;
-    }
-}
-
-static uint16_t pad_pixel(unsigned x, unsigned y)
-{
-    if (x == 0 || x == PAD_W - 1 || y == 0 || y == PAD_H - 1) return FRAME;
-    return (x % 28 == 2 && y % 28 == 0) ? GRID : PAD;
 }
 
 void view_pad(uint16_t *fb)
 {
-    for (unsigned x = 0; x < PAD_W; ++x) {
-        uint16_t *out = fb + landscape_index(PAD_X+x, PAD_Y);
-        for (unsigned y = 0; y < PAD_H; ++y) out[y] = pad_pixel(x, y);
-    }
-}
-
-void view_pen(uint16_t *fb, struct Point p, bool erase)
-{
-    for (int dx = -10; dx <= 10; ++dx) {
-        const unsigned x = p.x + dx - PAD_X;
-        if (x >= PAD_W) continue;
-        uint16_t *out = fb + landscape_index(PAD_X+x, PAD_Y);
-        for (int dy = -10; dy <= 10; ++dy) {
-            unsigned y = p.y + dy - PAD_Y;
-            int r = dx * dx + dy * dy;
-            if (y < PAD_H && ((r <= 100 && r >= 58) || r <= 4))
-                out[y] = erase ? pad_pixel(x,y) : ACCENT;
+    box(fb, PAD_X-2, PAD_Y-2, PAD_W+4, PAD_H+4, RIM);
+    box(fb, PAD_X, PAD_Y, PAD_W, PAD_H, PAD);
+    for (unsigned x = PAD_X + 20; x < PAD_X + PAD_W - 15; x += 24)
+        for (unsigned y = PAD_Y + 16; y < PAD_Y + PAD_H - 12; y += 24)
+            box(fb, x, y, 2, 2, GRID);
+    for (unsigned x = PAD_X + 9; x < PAD_X + PAD_W; x += PAD_W - 24) {
+        for (unsigned y = PAD_Y + 9; y < PAD_Y + PAD_H; y += PAD_H - 24) {
+            box(fb, x, y, 6, 1, SUBTLE);
+            box(fb, x, y, 1, 6, SUBTLE);
         }
     }
 }
 
-void view_video(uint16_t *fb, const struct Video *v)
+struct Rect view_cursor_clear(uint16_t *fb, struct Cursor *cursor)
 {
-    /* Output pixels describe a 4:3 television, independent of VDP mode. */
-    const unsigned h = TV_H, w = h * 4 / 3;
-    const unsigned dx = TV_X + (TV_W - w) / 2;
-    unsigned rows[TV_H];
-    for (unsigned y = 0; y < h; ++y)
-        rows[y] = v->y + y * v->h / h;
-    for (unsigned x = 0; x < w; ++x) {
-        unsigned sx = v->x + x * v->w / w;
-        uint16_t *out = fb + landscape_index(dx + x, TV_Y);
-        for (unsigned y = 0; y < h; ++y)
-            out[y] = v->pixels[rows[y]][sx];
+    struct Rect area = cursor->area;
+    for (unsigned x = 0; x < area.w; ++x) {
+        uint16_t *out = fb + landscape_index(area.x+x, area.y);
+        for (unsigned y = 0; y < area.h; ++y)
+            out[y] = cursor->under[x*CURSOR_SIDE+y];
+    }
+    cursor->area = (struct Rect){0};
+    return area;
+}
+
+void view_cursor_draw(uint16_t *fb, struct Cursor *cursor, struct Point p, enum Surface surface)
+{
+    if (surface == SURFACE_NONE) return;
+    const struct Rect clip = surface == SURFACE_BOOK ?
+        (struct Rect){BOOK_X, BOOK_Y, BOOK_W, BOOK_H} :
+        (struct Rect){PAD_X, PAD_Y, PAD_W, PAD_H};
+    if (p.x < clip.x || p.x >= clip.x+clip.w || p.y < clip.y || p.y >= clip.y+clip.h)
+        return;
+    const unsigned left = p.x > clip.x+CURSOR_RADIUS ? p.x-CURSOR_RADIUS : clip.x;
+    const unsigned top = p.y > clip.y+CURSOR_RADIUS ? p.y-CURSOR_RADIUS : clip.y;
+    const unsigned right = p.x+CURSOR_RADIUS < clip.x+clip.w ? p.x+CURSOR_RADIUS+1 : clip.x+clip.w;
+    const unsigned bottom = p.y+CURSOR_RADIUS < clip.y+clip.h ? p.y+CURSOR_RADIUS+1 : clip.y+clip.h;
+    cursor->area = (struct Rect){left, top, right-left, bottom-top};
+    for (unsigned x = left; x < right; ++x) {
+        uint16_t *out = fb + landscape_index(x, top);
+        int dx = (int)x - (int)p.x;
+        for (unsigned y = top; y < bottom; ++y) {
+            int dy = (int)y - (int)p.y;
+            const unsigned r = dx*dx + dy*dy;
+            cursor->under[(x-left)*CURSOR_SIDE+y-top] = out[y-top];
+            if ((r >= 77 && r <= 144) || r <= 4)
+                out[y-top] = (r >= 96 && r <= 122) || r <= 4 ? ACCENT : INK;
+        }
+    }
+}
+
+void view_video(uint16_t *out, unsigned stride, const struct Video *v)
+{
+    /* Cache the nearest-neighbour coordinate map and consume four adjacent
+       source samples per row. Rotated LCD rows remain contiguous writes. */
+    static unsigned ax, ay, aw, ah;
+    static uint16_t source_x[TV_W], source_y[TV_H];
+    if (ax != v->x || ay != v->y || aw != v->w || ah != v->h) {
+        ax = v->x; ay = v->y; aw = v->w; ah = v->h;
+        for (unsigned x = 0; x < TV_W; ++x)
+            source_x[x] = ax + (TV_W-1-x) * aw / TV_W;
+        for (unsigned y = 0; y < TV_H; ++y)
+            source_y[y] = ay + y * ah / TV_H;
+    }
+    for (unsigned x = 0; x < TV_W; x += 4, out += 4*stride) {
+        unsigned a = source_x[x], b = source_x[x+1], c = source_x[x+2], d = source_x[x+3];
+        for (unsigned y = 0; y < TV_H; ++y) {
+            const uint16_t *row = v->pixels[source_y[y]];
+            out[y] = row[a];
+            out[stride+y] = row[b];
+            out[2*stride+y] = row[c];
+            out[3*stride+y] = row[d];
+        }
     }
 }
 
 void view_audio(uint16_t *fb, bool audible)
 {
-    box(fb, 358, 596, 108, 16, CASE);
-    label(fb, audible ? 370 : 358, 597, audible ? "SOUND ON" : "SOUND OFF", audible ? ACCENT : TEXT, 2);
+    box(fb, view_sound.x, view_sound.y, view_sound.w, view_sound.h, CASE);
+    box(fb, 347, 602, 4, 4, audible ? ACCENT : SUBTLE);
+    label(fb, 358, 597, audible ? "SOUND ON" : "SOUND OFF", audible ? ACCENT : SUBTLE, 2);
 }

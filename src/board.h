@@ -27,9 +27,10 @@ static inline void publish_dma(void)
 void wait_us(unsigned duration);
 bool wait_clear(uint32_t address, uint32_t mask, unsigned timeout);
 bool model_is_sh5(const void *data, size_t available);
-bool lcd_init(uint16_t *framebuffer);
+bool lcd_init(void);
 bool lcd_ready(void);
-void lcd_present(void);
+bool lcd_present(const uint16_t *framebuffer, struct Rect region);
+bool lcd_present_packed(const uint16_t *pixels, struct Rect region);
 void keys_init(void);
 unsigned keys_read(void);
 struct Touch touch_read(const struct Story *story, uint32_t now);

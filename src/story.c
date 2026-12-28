@@ -71,6 +71,16 @@ size_t landscape_index(unsigned x, unsigned y)
     return (size_t)(LCD_H - 1 - x) * LCD_W + y;
 }
 
+struct Rect rect_union(struct Rect a, struct Rect b)
+{
+    if (!a.w) return b;
+    if (!b.w) return a;
+    const unsigned x = a.x < b.x ? a.x : b.x;
+    const unsigned y = a.y < b.y ? a.y : b.y;
+    const unsigned right = a.x + a.w > b.x + b.w ? a.x + a.w : b.x + b.w;
+    const unsigned bottom = a.y + a.h > b.y + b.h ? a.y + a.h : b.y + b.h;
+    return (struct Rect){x, y, right-x, bottom-y};
+}
 static enum Surface hit(struct Point p)
 {
     if (p.x >= BOOK_X && p.x < BOOK_X + BOOK_W &&

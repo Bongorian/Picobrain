@@ -1,5 +1,6 @@
 #include "emulator.h"
 #include <pico/pico_int.h>
+#include <pico/memory.h>
 
 struct Video video = {.w = VIDEO_W, .h = 224};
 static int16_t samples[AUDIO_RATE / 50 + 4] __attribute__((aligned(16)));
@@ -32,12 +33,18 @@ bool emulator_load(const uint8_t *rom, size_t length)
     if ((pc & 1) || pc < 8 || pc >= length)
         return false;
 
-    unsigned padded = (length + 3) & ~3u;
-    memset(cartridge, 0xff, cartridge_limit + 4);
-    for (unsigned i = 0; i < padded; i += 2) {
-        if (i + 1 < length) cartridge[i] = rom[i + 1];
-        if (i < length) cartridge[i + 1] = rom[i];
+    const unsigned padded = (length + 3) & ~3u;
+    const unsigned words = length & ~3u;
+    const unsigned mapped = (padded + M68K_BANK_SIZE - 1) & ~(M68K_BANK_SIZE - 1);
+    memset(cartridge + words, 0xff, mapped + 4 - words);
+    for (unsigned i = 0; i < words; i += 4) {
+        uint32_t value;
+        __builtin_memcpy(&value, rom + i, sizeof value);
+        value = ((value & 0x00ff00ff) << 8) | ((value & 0xff00ff00) >> 8);
+        __builtin_memcpy(cartridge + i, &value, sizeof value);
     }
+    for (unsigned i = words; i < length; ++i)
+        cartridge[i ^ 1] = rom[i];
     cartridge[padded] = 0x00;
     cartridge[padded + 1] = 0x60;
     cartridge[padded + 2] = 0xfe;

@@ -9,9 +9,11 @@ from zipfile import ZipFile
 from unicorn import UC_ARCH_ARM, UC_HOOK_CODE, UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE, UC_MODE_ARM, Uc
 from unicorn.arm_const import UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_CPU_ARM_926
 
-BASE, PACK, DTB = 0x42000000, 0x43000000, 0x47b65000
+BASE, PACK, DEMO, DTB = 0x42000000, 0x43000000, 0x43800000, 0x47b65000
 LCD, TIMER, PIN, ADC = 0x80030000, 0x8001c0c0, 0x80018000, 0x80050000
 W, H = 854, 480
+FULL_BYTES = W * H * 2
+TV_WINDOW = (12, 40, 300, 400)
 
 
 def portrait(raw, x, y):
@@ -51,7 +53,7 @@ def device_tree(model, boot):
     return header + reserve + tree + names
 
 
-def run(nm, boot=None, demo=True, model=5):
+def run(nm, boot=None, mode="demo", model=5, force_full=False, lcd_fault=False):
     image = Path("build/brain.zImage").read_bytes()
     assert struct.unpack_from("<III", image, 36) == (0x016f2818, BASE, BASE+len(image))
     addresses = {}
@@ -64,14 +66,18 @@ def run(nm, boot=None, demo=True, model=5):
     story = Path("build/DEMO.BIN").read_bytes()
     cpu = Uc(UC_ARCH_ARM, UC_MODE_ARM)
     cpu.ctl_set_cpu_model(UC_CPU_ARM_926)
-    cpu.mem_map(BASE, 0x1700000)
+    cpu.mem_map(BASE, 0x2000000)
     cpu.mem_map(DTB, 0x10000)
     cpu.mem_map(0x80000000, 0x100000)
     cpu.mem_write(BASE, image)
     cpu.mem_write(DTB, dt)
-    if demo:
-        cpu.mem_write(PACK, story)
-        cpu.mem_write(PACK-16, struct.pack("<I", len(story)))
+    story_data = story if mode == "story" else b"BAD!" if mode in ("fallback", "invalid") else b""
+    if story_data:
+        cpu.mem_write(PACK, story_data)
+    cpu.mem_write(PACK-16, struct.pack("<III", len(story_data), 0x50424332, int(force_full)))
+    if mode in ("demo", "fallback"):
+        cpu.mem_write(DEMO, story)
+        cpu.mem_write(DEMO-16, struct.pack("<I", len(story)))
     cpu.reg_write(UC_ARM_REG_R1, 2531)
     cpu.reg_write(UC_ARM_REG_R2, DTB)
 
@@ -83,6 +89,16 @@ def run(nm, boot=None, demo=True, model=5):
 
     elapsed = 0
     frames = []
+    panel = bytearray(FULL_BYTES)
+    full_frames = []
+    lcd_windows = []
+    boot_modes = []
+    totals = {"video": 0, "ui": 0}
+    window = {}
+    command = 0
+    params = []
+    running = mode in ("demo", "fallback", "story")
+    count = 25 if mode == "demo" and not (force_full or lcd_fault) else 3
     pen_history = []
     page_colors = []
     heard_pcm = {"adpcm": False, "psg": False}
@@ -113,6 +129,7 @@ def run(nm, boot=None, demo=True, model=5):
             setreg(address, int(input_state()[2] is not None))
 
     def write(_cpu, _kind, address, _size, value, _data):
+        nonlocal command, params
         if PIN <= address < PIN+0xc00 or ADC <= address < ADC+0x150 or LCD <= address < LCD+0x70:
             if address & 15 in (4, 8):
                 alias_base = address & ~15
@@ -131,15 +148,53 @@ def run(nm, boot=None, demo=True, model=5):
 
         if address == LCD + 4 and value & 1:
             setreg(LCD, reg(LCD) & ~1)
-            if reg(LCD+0x30) != (H << 16) | W:
+            width, height = reg(LCD+0x30) & 0xffff, reg(LCD+0x30) >> 16
+            pointer = reg(LCD+0x40)
+            if (width, height) == (1, 1):
+                value = cpu.mem_read(pointer, 1)[0]
+                if not reg(LCD) & (1 << 16):
+                    command, params = value, []
+                elif command in (0x2a, 0x2b):
+                    params.append(value)
+                    if len(params) == 4:
+                        window[command] = ((params[0] << 8) | params[1], (params[2] << 8) | params[3])
                 return
-            frame = bytes(cpu.mem_read(reg(LCD+0x40), W*H*2))
+
+            assert command == 0x2c and width % 2 == 0
+            (left, right), (top, bottom) = window[0x2a], window[0x2b]
+            assert 0 <= left <= right < W and 0 <= top <= bottom < H, window
+            assert (width, height) == (right-left+1, bottom-top+1), window
+            region = (left, top, width, height)
+            raw = bytes(cpu.mem_read(pointer, width*height*2))
+            if region == TV_WINDOW:
+                assert pointer == addresses["video_window"]
+            for y in range(height):
+                start = ((top+y)*W+left)*2
+                panel[start:start+width*2] = raw[y*width*2:(y+1)*width*2]
+            lcd_windows.append(region)
+            if len(full_frames) < 2:
+                assert len(raw) == FULL_BYTES
+                full_frames.append(bytes(panel))
+                if len(full_frames) == 2 and not running:
+                    cpu.emu_stop()
+                return
+
+            if region != TV_WINDOW and not ((force_full or lcd_fault) and len(raw) == FULL_BYTES):
+                totals["ui"] += len(raw)
+                return
+            if lcd_fault and not frames:
+                setreg(LCD+0x10, reg(LCD+0x10) | (1 << 25))
+            totals["video"] += len(raw)
+            frame = bytes(panel)
             frames.append(frame)
             pen_x, pen_y, page = struct.unpack("<III", cpu.mem_read(addresses["PicoPicohw"], 12))
             pen_history.append((pen_x, pen_y, page))
             page_colors.append(portrait(frame, 176, 459))
-            if len(frames) >= (25 if demo else 2):
+            if len(frames) >= count:
                 cpu.emu_stop()
+
+    def launch_mode(_cpu, _address, _size, _data):
+        boot_modes.append(cpu.reg_read(UC_ARM_REG_R1))
 
     def receive_pcm(_cpu, _address, _size, _data):
         source = cpu.reg_read(UC_ARM_REG_R0)
@@ -152,30 +207,50 @@ def run(nm, boot=None, demo=True, model=5):
     cpu.hook_add(UC_HOOK_MEM_READ, read, begin=0x80000000, end=0x800fffff)
     cpu.hook_add(UC_HOOK_MEM_WRITE, write, begin=0x80000000, end=0x800fffff)
     cpu.hook_add(UC_HOOK_CODE, receive_pcm, begin=addresses["audio_push"], end=addresses["audio_push"])
-    cpu.emu_start(BASE, 0, count=175_000_000 if demo and model == 5 else 5_000_000)
+    cpu.hook_add(UC_HOOK_CODE, launch_mode, begin=addresses["view_background"], end=addresses["view_background"])
+    cpu.emu_start(BASE, 0, count=190_000_000 if running else 10_000_000)
     if model != 5:
+        assert not lcd_windows
+        return
+    assert boot_modes == [{"empty": 0, "invalid": 1, "demo": 2, "fallback": 3, "story": 4}[mode]], boot_modes
+    assert len(full_frames) == 2, len(full_frames)
+    if not running:
         assert not frames
         return
-    if not demo:
-        assert len(frames) == 2
-        assert portrait(frames[-1], 195, 136) != portrait(frames[-1], 195, 127)
+    assert len(frames) == count, len(frames)
+    if force_full:
+        assert totals["video"] == count * FULL_BYTES
         return
-    assert len(frames) == 25, len(frames)
+    if lcd_fault:
+        assert totals["video"] == (count-1) * FULL_BYTES + 240000
+        return
+    if mode != "demo":
+        return
     assert {page for _, _, page in pen_history} == {0, 1, 2}, pen_history
     assert any(0x2f8 <= y <= 0x3d7 for _, y, _ in pen_history), pen_history
     assert any(0x1fc <= y <= 0x2db for _, y, _ in pen_history), pen_history
     assert any(y & 0x8000 for _, y, _ in pen_history[12:16]), pen_history
-    assert any(portrait(frame, 139, 745) == 0x7fe9 for frame in frames[16:]), "pen cursor absent"
+    assert any(portrait(frame, 139, 745) == 0x36d6 for frame in frames[16:]), "tablet cursor absent"
+    assert any(portrait(frame, 124, 439) == 0x36d6 for frame in frames[8:12]), "book cursor absent"
     assert len(set(page_colors[2:])) == 3, page_colors
     assert len({portrait(frame, 222, 132) for frame in frames[4:]}) >= 3, "VDP did not reflect pen regions"
     assert all(heard_pcm.values()), heard_pcm
+    assert totals["video"] == count*240000
+    assert sum(totals.values()) < count*FULL_BYTES*0.45, totals
+    picture(Path("build/Picobrain-boot.png"), full_frames[0])
     picture(Path("build/Picobrain-preview.png"), frames[-1])
+    print(f"LCD video {totals['video']//count:,} bytes/frame (was {FULL_BYTES:,}); "
+          f"diagnostic total including input redraws {sum(totals.values()):,} bytes")
 
 
 if __name__ == "__main__":
     nm = sys.argv[1]
     boot = sys.argv[2] if len(sys.argv) > 2 else None
     run(nm, boot)
-    run(nm, boot, demo=False)
-    run(nm, boot, demo=False, model=4)
-    print("ARM926 boot, original cartridge, 3-panel layout, pen, page, PSG, ADPCM, and model guard: OK")
+    run(nm, boot, mode="empty")
+    run(nm, boot, mode="invalid")
+    run(nm, boot, mode="fallback")
+    run(nm, boot, mode="story", force_full=True)
+    run(nm, boot, mode="story", lcd_fault=True)
+    run(nm, boot, mode="empty", model=4)
+    print("ARM926 bootstrap, windowed/full LCD, cartridge recovery, pen, page, PSG and ADPCM: OK")

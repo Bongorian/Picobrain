@@ -5,7 +5,7 @@ import sys
 from zipfile import ZIP_DEFLATED, ZipFile
 
 PORT = (
-    "README.md", "Makefile", "uEnv.txt", "LICENSE", "NOTICE", "docs/*.png",
+    "README.md", "Makefile", "uEnv.txt", "LICENSE", "NOTICE", "docs/*", "assets/*",
     "src/*", "tools/*.py", "tools/*.sh", "tests/*.c", "tests/*.py",
 )
 CORE = ("AUTHORS", "COPYING", "pico", "cpu", "platform/common/upscale.h", "platform/common/input_pico.h")

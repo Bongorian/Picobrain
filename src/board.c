@@ -51,6 +51,14 @@ bool model_is_sh5(const void *data, size_t available)
 
 enum { RUN = 1, CLOCK_GATE = 1u << 30, SOFT_RESET = 1u << 31, LCD_TIMEOUT = 100000 };
 static uint32_t command_buffer[16] __attribute__((aligned(64)));
+static uint16_t window_pixels[LCD_W * LCD_H] __attribute__((aligned(64)));
+static struct Rect window;
+
+static void lcd_run(void)
+{
+    publish_dma();
+    SET(LCDIF) = RUN;
+}
 
 static bool lcd_command(unsigned byte, bool data)
 {
@@ -58,7 +66,9 @@ static bool lcd_command(unsigned byte, bool data)
     MMIO(LCDIF) = (1u << 5) | (data ? 1u << 16 : 0);
     MMIO(LCDIF + 0x40) = (uintptr_t)command_buffer;
     MMIO(LCDIF + 0x50) = (uintptr_t)command_buffer;
-    lcd_present();
+    MMIO(LCDIF + 0x10) = 3u << 16;
+    MMIO(LCDIF + 0x30) = 0x10001;
+    lcd_run();
     return wait_clear(LCDIF, RUN, LCD_TIMEOUT) && !(MMIO(LCDIF + 0x10) & (1u << 25));
 }
 
@@ -70,7 +80,7 @@ static bool lcd_register(unsigned reg, const uint8_t *data, unsigned count)
     return true;
 }
 
-bool lcd_init(uint16_t *framebuffer)
+bool lcd_init(void)
 {
     const unsigned clock = CLOCKS + 0x120;
     if (!wait_clear(clock, 1u << 29, LCD_TIMEOUT)) return false;
@@ -104,22 +114,12 @@ bool lcd_init(uint16_t *framebuffer)
     MMIO(LCDIF + 0x60) = 0x01010101;
 
     const uint8_t format[] = {0x55}, orientation[] = {0x21};
-    const uint8_t columns[] = {0, 0, (LCD_W >> 8), LCD_W & 255};
-    const uint8_t rows[] = {0, 0, (LCD_H >> 8), LCD_H & 255};
     if (!lcd_register(0x3a, format, sizeof format) ||
         !lcd_register(0x36, orientation, sizeof orientation) ||
         !lcd_command(0x29, false))
         return false;
     wait_us(20000);
-    if (!lcd_register(0x2a, columns, sizeof columns) ||
-        !lcd_register(0x2b, rows, sizeof rows) || !lcd_command(0x2c, false))
-        return false;
-
-    MMIO(LCDIF + 0x10) = 15u << 16;
-    MMIO(LCDIF) = 0x10020;
-    MMIO(LCDIF + 0x40) = (uintptr_t)framebuffer;
-    MMIO(LCDIF + 0x50) = (uintptr_t)framebuffer;
-    MMIO(LCDIF + 0x30) = (LCD_H << 16) | LCD_W;
+    window = (struct Rect){0};
     return true;
 }
 
@@ -128,10 +128,68 @@ bool lcd_ready(void)
     return !(MMIO(LCDIF) & RUN);
 }
 
-void lcd_present(void)
+static bool lcd_address(unsigned cmd, unsigned start, unsigned end)
 {
-    publish_dma();
-    SET(LCDIF) = RUN;
+    const uint8_t data[] = {start >> 8, start & 255, end >> 8, end & 255};
+    return lcd_register(cmd, data, sizeof data);
+}
+
+static bool lcd_valid(struct Rect region)
+{
+    return lcd_ready() && region.w && region.h &&
+           region.x < PORTRAIT_W && region.w <= PORTRAIT_W - region.x &&
+           region.y < PORTRAIT_H && region.h <= PORTRAIT_H - region.y;
+}
+
+static bool lcd_upload(const uint16_t *pixels, unsigned left, unsigned top,
+                       unsigned width, unsigned height)
+{
+    if (MMIO(LCDIF + 0x10) & (1u << 25)) {
+        CLEAR(LCDIF + 0x10) = 1u << 25;
+        window = (struct Rect){0};
+        return false;
+    }
+    if (window.x != left || window.y != top || window.w != width || window.h != height) {
+        if (!lcd_address(0x2a, left, left + width - 1) ||
+            !lcd_address(0x2b, top, top + height - 1)) {
+            window = (struct Rect){0};
+            return false;
+        }
+        window = (struct Rect){left, top, width, height};
+    }
+    if (!lcd_command(0x2c, false)) return false;
+
+    MMIO(LCDIF + 0x10) = 15u << 16;
+    MMIO(LCDIF) = 0x10020;
+    MMIO(LCDIF + 0x40) = (uintptr_t)pixels;
+    MMIO(LCDIF + 0x50) = (uintptr_t)pixels;
+    MMIO(LCDIF + 0x30) = (height << 16) | width;
+    lcd_run();
+    return true;
+}
+
+bool lcd_present(const uint16_t *framebuffer, struct Rect region)
+{
+    if (!lcd_valid(region)) return false;
+    /* LCDIF packs two RGB565 pixels per word. Round the native row width
+       out to even pixels. The rotated layout exchanges X and Y. */
+    unsigned left = region.y & ~1u;
+    unsigned top = LCD_H - region.x - region.w;
+    unsigned width = ((region.y + region.h + 1) & ~1u) - left;
+    unsigned height = region.w;
+    const uint16_t *pixels = framebuffer + top * LCD_W + left;
+    if (width != LCD_W) {
+        for (unsigned i = 0; i < height; ++i)
+            memcpy(window_pixels + i * width, pixels + i * LCD_W, width * sizeof *pixels);
+        pixels = window_pixels;
+    }
+    return lcd_upload(pixels, left, top, width, height);
+}
+
+bool lcd_present_packed(const uint16_t *pixels, struct Rect region)
+{
+    if (!lcd_valid(region) || ((region.y | region.h) & 1u)) return false;
+    return lcd_upload(pixels, region.y, LCD_H-region.x-region.w, region.h, region.w);
 }
 
 void keys_init(void)

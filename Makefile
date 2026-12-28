@@ -19,7 +19,7 @@ CORE := pico/pico.c pico/sek.c pico/z80if.c pico/memory.c pico/videoport.c pico/
         pico/sound/ym2413.c
 CORE_ASM := pico/m68kif_cyclone.s cpu/cyclone/tools/idle.s
 CORE_OBJECTS := $(addprefix build/core/,$(CORE:.c=.o) $(CORE_ASM:.s=.o)) build/core/Cyclone.o
-PORT_OBJECTS := $(patsubst src/%.c,build/%.o,$(wildcard src/*.c)) build/start.o
+PORT_OBJECTS := $(patsubst src/%.c,build/%.o,$(wildcard src/*.c)) build/start.o build/boot-mark.o
 
 .PHONY: all deps check emulate sd clean
 all: build/brain.zImage
@@ -49,6 +49,10 @@ build/start.o: src/start.S
 	@mkdir -p $(@D)
 	$(ARM) $(ARCH) -c $< -o $@
 
+build/boot-mark.o: src/boot-mark.S assets/boot-mark.rgb565
+	@mkdir -p $(@D)
+	$(ARM) $(ARCH) -c $< -o $@
+
 build/brain.elf: $(PORT_OBJECTS) $(CORE_OBJECTS) src/link.ld
 	$(ARM) $(ARCH) -nostdlib -T src/link.ld -Wl,--gc-sections,-Map,build/brain.map -o $@ \
 	  $(PORT_OBJECTS) $(CORE_OBJECTS) $(if $(NEWLIB_LIB),-L $(NEWLIB_LIB)) -Wl,--start-group -lm -lc -lgcc -lnosys -Wl,--end-group
@@ -60,7 +64,7 @@ build/brain.zImage: build/brain.elf
 sd: build/brain.zImage build/DEMO.BIN build/PICO-SRC.ZIP
 	python3 tools/card.py "$(BRAIN_BOOT)" build/Picobrain-SD.img
 
-build/PICO-SRC.ZIP: Makefile README.md LICENSE NOTICE uEnv.txt $(wildcard docs/*.png src/* tools/*.* tests/*.*)
+build/PICO-SRC.ZIP: Makefile README.md LICENSE NOTICE uEnv.txt $(wildcard assets/* docs/* src/* tools/*.* tests/*.*)
 	@mkdir -p $(@D)
 	python3 tools/source.py "$(PICO)" $@
 
@@ -75,9 +79,9 @@ check: build/test
 emulate: build/brain.zImage build/DEMO.BIN
 	python3 tests/arm.py "$(CROSS_COMPILE)nm" $(if $(EMULATE_BOOT),"$(EMULATE_BOOT)")
 
-build/test: src/story.c src/view.c tests/story.c src/story.h src/view.h
+build/test: src/story.c src/view.c src/boot-mark.S tests/story.c src/story.h src/view.h src/bootstrap.h assets/boot-mark.rgb565
 	@mkdir -p $(@D)
-	$(CC) -std=c11 -O2 $(WARNING) -Isrc src/story.c src/view.c tests/story.c -o $@
+	$(CC) -std=c11 -O2 $(WARNING) -Isrc src/story.c src/view.c src/boot-mark.S tests/story.c -o $@
 
 clean:
 	rm -rf build

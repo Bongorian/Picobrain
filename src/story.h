@@ -16,6 +16,7 @@ enum Key {
 };
 
 struct Point { unsigned x, y; };
+struct Rect { unsigned x, y, w, h; };
 struct Touch { struct Point pos; bool down; };
 enum Surface { SURFACE_NONE, SURFACE_BOOK, SURFACE_PAD };
 struct Pen { unsigned x, y; bool down; };
@@ -31,5 +32,6 @@ struct Story {
 bool story_open(struct Story *story, const void *data, size_t size);
 struct Point portrait_touch(const struct Story *story, unsigned rx, unsigned ry);
 size_t landscape_index(unsigned x, unsigned y);
+struct Rect rect_union(struct Rect a, struct Rect b);
 struct Pen story_pen(struct Contact *contact, struct Touch touch);
 unsigned page_move(unsigned page, unsigned presses);

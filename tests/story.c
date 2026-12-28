@@ -61,7 +61,9 @@ int main(void)
     assert(page_move(0, KEY_NEXT) == 1 && page_move(6, KEY_NEXT) == 6);
     assert(page_move(3, KEY_PREV | KEY_NEXT) == 3);
 
-    view_background(fb, true);
+    view_boot(fb);
+    assert(pixel(240, 325) != pixel(0, 0));
+    view_background(fb, LAUNCH_STORY);
     input[0] = 0x1234;
     input[BOOK_W*BOOK_H-1] = 0xabcd;
     view_book(fb, input, 0);
@@ -69,11 +71,18 @@ int main(void)
     assert(pixel(BOOK_X+BOOK_W-1, BOOK_Y+BOOK_H-1) == 0xabcd);
     view_pad(fb);
     const uint16_t before = pixel(PAD_X, PAD_Y);
+    struct Cursor cursor = {0};
     p = (struct Point){PAD_X, PAD_Y};
-    view_pen(fb, p, false);
+    view_cursor_draw(fb, &cursor, p, SURFACE_PAD);
     assert(pixel(PAD_X, PAD_Y) != before);
-    view_pen(fb, p, true);
+    struct Rect delta = view_cursor_clear(fb, &cursor);
+    assert(delta.x == PAD_X && delta.y == PAD_Y && delta.w == CURSOR_RADIUS+1);
     assert(pixel(PAD_X, PAD_Y) == before);
+    assert(pixel(BOOK_X, BOOK_Y) == 0x1234);
+    p = (struct Point){BOOK_X, BOOK_Y};
+    view_cursor_draw(fb, &cursor, p, SURFACE_BOOK);
+    assert(pixel(BOOK_X, BOOK_Y) != 0x1234);
+    view_cursor_clear(fb, &cursor);
     assert(pixel(BOOK_X, BOOK_Y) == 0x1234);
 
     source.x = 32;
@@ -81,8 +90,12 @@ int main(void)
     source.w = 256;
     source.h = 224;
     source.pixels[8][32] = 0x7777;
-    view_video(fb, &source);
-    assert(pixel(TV_X+(TV_W-400)/2, TV_Y) == 0x7777);
+    uint16_t *tv = fb + landscape_index(TV_X+TV_W-1, TV_Y);
+    view_video(tv, LCD_W, &source);
+    assert(pixel(TV_X, TV_Y) == 0x7777);
+    source.pixels[8][287] = 0x3333;
+    view_video(tv, LCD_W, &source);
+    assert(pixel(TV_X+TV_W-1, TV_Y) == 0x3333);
     assert(pixel(BOOK_X, BOOK_Y) == 0x1234);
     puts("Story pack, rotated video, pen surfaces and page keys: OK");
 }
