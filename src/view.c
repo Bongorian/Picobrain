@@ -5,14 +5,16 @@ enum {
     YELLOW = 0xfe60, NAVY = 0x214f, ORANGE = 0xf420, RED = 0xf1c2,
     GREEN = 0x052a, WHITE = 0xffff,
     INK = 0x08a8, RIM = 0x4251, PAPER = 0xef7f, PAPER_EDGE = 0xce9d,
-    GUTTER = 0xb5dc, GRID = 0x52d4,
+    GUTTER = 0xb5dc, PAD_BLUE = 0x2954, GRID = 0x52d4, PAD_GUIDE = 0x8cbd,
     LOGO_W = 448, LOGO_H = 130, MENU_LOGO_W = 224, MENU_LOGO_H = 65,
 };
 
 const struct Rect view_screen = {0, 0, PORTRAIT_W, PORTRAIT_H};
 const struct Rect view_tv = {TV_X, TV_Y, TV_W, TV_H};
-const struct Rect view_spread = {BOOK_X-2, 316, BOOK_W+4, BOOK_Y+BOOK_H+4-316};
-const struct Rect view_sound = {274, 594, 192, 19};
+const struct Rect view_spread = {PLAY_MARGIN, BOOK_Y-PLAY_EDGE,
+                                 PLAY_W, BOOK_H+2*PLAY_EDGE+PLAY_GAP};
+_Static_assert(BOOK_X == PLAY_MARGIN + PLAY_EDGE && BOOK_W + 2 * PLAY_EDGE == PLAY_W,
+               "book edges must align with the other panels");
 struct ColorRun { uint16_t length, color; };
 extern const struct ColorRun boot_mark[], menu_mark[];
 
@@ -138,8 +140,11 @@ static void draw_label(uint16_t *fb, unsigned x, unsigned y, const char *s,
         for (unsigned i = 0; i < 5; ++i)
             for (unsigned j = 0; j < 7; ++j)
                 if (g[i] & (1u << j)) {
-                    if (native) fb[(y+j)*LCD_W + x+i] = color;
-                    else if (size == 1) fb[landscape_index(x+i, y+j)] = color;
+                    if (native) {
+                        uint16_t *out = fb + (y+j*size)*LCD_W + x+i*size;
+                        for (unsigned row = 0; row < size; ++row, out += LCD_W)
+                            for (unsigned col = 0; col < size; ++col) out[col] = color;
+                    } else if (size == 1) fb[landscape_index(x+i, y+j)] = color;
                     else box(fb, x+i*size, y+j*size, size, size, color);
                 }
     }
@@ -170,55 +175,59 @@ void view_boot(uint16_t *fb)
 void view_background(uint16_t *fb, enum LaunchMode mode)
 {
     box(fb, 0, 0, PORTRAIT_W, PORTRAIT_H, YELLOW);
-    box(fb, TV_X-8, TV_Y-6, TV_W+16, TV_H+11, NAVY);
-    box(fb, TV_X-6, TV_Y-4, TV_W+12, TV_H+7, INK);
-    box(fb, TV_X, TV_Y, TV_W, TV_H, INK);
+    box(fb, PLAY_MARGIN, TV_PANEL_Y, PLAY_W, TV_PANEL_H, NAVY);
+    box(fb, PLAY_MARGIN+PLAY_EDGE, TV_PANEL_Y+PLAY_EDGE,
+        PLAY_W-2*PLAY_EDGE, TV_PANEL_H-2*PLAY_EDGE, INK);
     if (mode < LAUNCH_DEMO) {
         centered(fb, 105, mode == LAUNCH_INVALID ? "CARTRIDGE ERROR" : "INSERT CARTRIDGE",
                  mode == LAUNCH_INVALID ? ORANGE : WHITE, 3);
         centered(fb, 153, "ADD ROMS TO SD /ROMS/PICO", PAPER, 2);
         centered(fb, 178, "BACK / ROM LIBRARY", PAPER, 2);
     }
-    box(fb, PAD_X-2, 590, PAD_W+4, PAD_Y-590, NAVY);
-    box(fb, PAD_X+5, 596, 3, 14, ORANGE);
-    label(fb, PAD_X+15, 596, "PEN TABLET", WHITE, 2);
-    if (mode == LAUNCH_RECOVERY || mode == LAUNCH_DEMO)
-        label(fb, 166, 600, mode == LAUNCH_RECOVERY ? "STORY ERROR / DEMO" : "DEMO",
-              mode == LAUNCH_RECOVERY ? ORANGE : GUTTER, 1);
+    if (mode == LAUNCH_RECOVERY)
+        label(fb, PLAY_MARGIN, PLAY_FOOTER_Y+4, "STORY ERROR", NAVY, 1);
 }
 
-void view_book(uint16_t *fb, const uint16_t *page, unsigned number)
+void view_book(uint16_t *fb, const struct Story *story, unsigned number)
 {
-    const char count[] = {(char)('0'+number),' ','/',' ','6',0};
-    box(fb, view_spread.x, 316, view_spread.w, BOOK_Y-316, NAVY);
-    box(fb, BOOK_X+5, 318, 3, 14, GREEN);
-    label(fb, BOOK_X+15, 318, "STORYBOOK", WHITE, 2);
-    box(fb, 349, 317, 113, 16, INK);
-    label(fb, 361, 321, "PAGE", PAPER, 1);
-    label(fb, 396, 318, count, YELLOW, 2);
-    box(fb, BOOK_X-2, BOOK_Y, BOOK_W+4, BOOK_H+4, NAVY);
-    box(fb, BOOK_X+1, BOOK_Y+BOOK_H, BOOK_W-2, 3, PAPER_EDGE);
-    if (!page) {
-        box(fb, BOOK_X, BOOK_Y, BOOK_W, BOOK_H, PAPER_EDGE);
-        box(fb, BOOK_X+4, BOOK_Y+3, BOOK_W/2-5, BOOK_H-8, PAPER);
-        box(fb, BOOK_X+BOOK_W/2+1, BOOK_Y+3, BOOK_W/2-5, BOOK_H-8, PAPER);
-        box(fb, BOOK_X+BOOK_W/2-1, BOOK_Y+3, 2, BOOK_H-8, GUTTER);
-    } else {
+    const uint16_t *page = story->pages[number];
+    bool has_book = false;
+    for (unsigned i = 0; i < STORY_PAGES; ++i) has_book |= story->pages[i] != NULL;
+
+    const unsigned gap_y = BOOK_Y+BOOK_H+PLAY_EDGE;
+    box(fb, PLAY_MARGIN, BOOK_Y-PLAY_EDGE, PLAY_W, BOOK_H+2*PLAY_EDGE, NAVY);
+    box(fb, PLAY_MARGIN, gap_y, PLAY_W, PLAY_GAP, YELLOW);
+    if (page) {
         image(fb, page, BOOK_X, BOOK_Y, BOOK_W, BOOK_H);
+    } else {
+        box(fb, BOOK_X, BOOK_Y, BOOK_W, BOOK_H, PAPER);
+        if (has_book)
+            box(fb, BOOK_X+BOOK_W/2-1, BOOK_Y, 2, BOOK_H, GUTTER);
+        else
+            centered(fb, BOOK_Y+(BOOK_H-21)/2, "NO BOOK", NAVY, 3);
+    }
+    if (has_book) {
+        const char count[] = {(char)('0'+number),' ','/',' ','6',0};
+        centered(fb, gap_y+(PLAY_GAP-7)/2, count, NAVY, 1);
     }
 }
 
 void view_pad(uint16_t *fb)
 {
-    box(fb, PAD_X-2, PAD_Y, PAD_W+4, PAD_H+4, NAVY);
-    box(fb, PAD_X, PAD_Y, PAD_W, 1, RIM);
-    for (unsigned x = PAD_X + 37; x < PAD_X + PAD_W - 30; x += 63)
-        for (unsigned y = PAD_Y + 29; y < PAD_Y + PAD_H - 23; y += 55)
+    box(fb, PLAY_MARGIN, PAD_Y-PLAY_EDGE, PLAY_W, PAD_H+2*PLAY_EDGE, NAVY);
+    box(fb, PAD_X, PAD_Y, PAD_W, PAD_H, PAD_BLUE);
+    const unsigned grid_x = PAD_X+(PAD_W-6*62-2)/2;
+    const unsigned grid_y = PAD_Y+(PAD_H-3*50-2)/2;
+    for (unsigned x = grid_x; x <= grid_x+6*62; x += 62)
+        for (unsigned y = grid_y; y <= grid_y+3*50; y += 50)
             box(fb, x, y, 2, 2, GRID);
-    for (unsigned x = PAD_X + 9; x < PAD_X + PAD_W; x += PAD_W - 24) {
-        for (unsigned y = PAD_Y + 9; y < PAD_Y + PAD_H; y += PAD_H - 24) {
-            box(fb, x, y, 6, 1, PAPER_EDGE);
-            box(fb, x, y, 1, 6, PAPER_EDGE);
+    enum { INSET = 12, GUIDE = 9 };
+    for (unsigned right = 0; right < 2; ++right) {
+        const unsigned x = PAD_X+(right ? PAD_W-INSET-GUIDE : INSET);
+        for (unsigned bottom = 0; bottom < 2; ++bottom) {
+            const unsigned y = PAD_Y+(bottom ? PAD_H-INSET-GUIDE : INSET);
+            box(fb, x, y+(bottom ? GUIDE-1 : 0), GUIDE, 1, PAD_GUIDE);
+            box(fb, x+(right ? GUIDE-1 : 0), y, 1, GUIDE, PAD_GUIDE);
         }
     }
 }
@@ -273,37 +282,40 @@ static void digits(char *out, unsigned value, unsigned count)
 
 void view_pen_check(uint16_t *fb, struct Pen pen, enum Surface surface)
 {
-    const struct Rect area = {PAD_X, PAD_Y+PAD_H, PAD_W, 14};
+    const struct Rect area = {104, PLAY_FOOTER_Y, 240, PORTRAIT_H-PLAY_FOOTER_Y};
     box(fb, area.x, area.y, area.w, area.h, YELLOW);
     if (surface == SURFACE_NONE) {
-        centered(fb, area.y, "PEN CHECK / TAP BOOK OR PAD", NAVY, 2);
+        centered(fb, area.y+1, "TAP BOOK OR PAD", NAVY, 2);
         return;
     }
-    char text[] = "BOOK   X 0000   Y 0000";
+    char text[] = "BOOK X0000 Y0000";
     if (surface == SURFACE_PAD) memcpy(text, "PAD ", 4);
-    digits(text+9, pen.x, 4);
-    digits(text+18, pen.y, 4);
+    digits(text+6, pen.x, 4);
+    digits(text+12, pen.y, 4);
     const unsigned x = (PORTRAIT_W-label_width(text, 2))/2;
-    box(fb, x-16, area.y+4, 7, 7, surface == SURFACE_BOOK ? GREEN : ORANGE);
-    label(fb, x, area.y, text, INK, 2);
+    box(fb, x-16, area.y+5, 7, 7, surface == SURFACE_BOOK ? GREEN : ORANGE);
+    label(fb, x, area.y+1, text, INK, 2);
 }
 
 struct Rect view_debug(uint16_t *fb, bool landscape, bool sampled, unsigned emu, unsigned lcd)
 {
     const struct Rect area = landscape ? (struct Rect){454, 4, 22, 32} :
-                                         (struct Rect){0, 24, 32, 22};
+                                         (struct Rect){0, 24, PLAY_MARGIN, 40};
     char emu_text[] = "E ---", lcd_text[] = "L ---";
     if (sampled) {
-        digits(emu_text+2, emu > 999 ? 999 : emu, 3);
-        digits(lcd_text+2, lcd > 999 ? 999 : lcd, 3);
+        const unsigned limit = landscape ? 999 : 99;
+        digits(emu_text+2, emu > limit ? limit : emu, 3);
+        digits(lcd_text+2, lcd > limit ? limit : lcd, 3);
     }
     box(fb, area.x, area.y, area.w, area.h, YELLOW);
     if (landscape) {
         draw_label(fb, 5, 6, emu_text, INK, 1, true);
         draw_label(fb, 5, 17, lcd_text, INK, 1, true);
     } else {
-        label(fb, 2, area.y+2, emu_text, INK, 1);
-        label(fb, 2, area.y+13, lcd_text, INK, 1);
+        label(fb, 4, area.y+3, "E", INK, 1);
+        label(fb, 1, area.y+11, emu_text+3, INK, 1);
+        label(fb, 4, area.y+22, "L", INK, 1);
+        label(fb, 1, area.y+30, lcd_text+3, INK, 1);
     }
     return area;
 }
@@ -625,13 +637,33 @@ void view_menu(uint16_t *fb, const struct MenuView *menu)
     if (menu->next) menu_button(fb, 321, 139, "NEXT");
 }
 
-void view_audio(uint16_t *fb, bool audible, unsigned level)
+struct Rect view_audio_notice(uint16_t *fb, bool landscape, enum AudioNotice notice,
+                              bool audible, unsigned level)
 {
-    box(fb, view_sound.x, view_sound.y, view_sound.w, view_sound.h, NAVY);
+    enum { NATIVE_X = LCD_W-96, NATIVE_W = 84, NATIVE_Y = LCD_H-60, NATIVE_H = 44 };
+    const struct Rect area = landscape
+        ? (struct Rect){LCD_H-NATIVE_Y-NATIVE_H, NATIVE_X, NATIVE_H, NATIVE_W}
+        : (struct Rect){PORTRAIT_W-PLAY_MARGIN-122, PLAY_FOOTER_Y,
+                       122, PORTRAIT_H-PLAY_FOOTER_Y};
+    box(fb, area.x, area.y, area.w, area.h, notice == NOTICE_NONE ? YELLOW : NAVY);
+    if (notice == NOTICE_NONE) return area;
+
     char volume[] = "VOL 00";
-    volume[4] += level/10;
-    volume[5] += level%10;
-    label(fb, 274, 597, volume, PAPER, 2);
-    box(fb, 347, 601, 6, 6, audible ? GREEN : GRID);
-    label(fb, 358, 597, audible ? "SOUND ON" : "SOUND OFF", WHITE, 2);
+    digits(volume+4, level, 2);
+    if (landscape) {
+        if (notice == NOTICE_SOUND) {
+            const char *state = audible ? "ON" : "OFF";
+            draw_label(fb, NATIVE_X+(NATIVE_W-label_width("SOUND", 2))/2,
+                       NATIVE_Y+5, "SOUND", WHITE, 2, true);
+            draw_label(fb, NATIVE_X+(NATIVE_W-label_width(state, 2))/2,
+                       NATIVE_Y+24, state, YELLOW, 2, true);
+        } else {
+            draw_label(fb, NATIVE_X+(NATIVE_W-label_width(volume, 2))/2,
+                       NATIVE_Y+(NATIVE_H-14)/2, volume, WHITE, 2, true);
+        }
+    } else {
+        const char *text = notice == NOTICE_VOLUME ? volume : audible ? "SOUND ON" : "SOUND OFF";
+        label(fb, area.x+(area.w-label_width(text, 2))/2, area.y+1, text, WHITE, 2);
+    }
+    return area;
 }

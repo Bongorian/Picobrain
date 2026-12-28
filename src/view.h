@@ -3,9 +3,12 @@
 #include "emulator.h"
 #include "menu.h"
 
-enum { TV_X = 40, TV_Y = 12, TV_W = 400, TV_H = 300, CURSOR_RADIUS = 12 };
+enum { TV_W = 400, TV_H = 300,
+       TV_X = (PORTRAIT_W-TV_W)/2, TV_Y = TV_PANEL_Y + (TV_PANEL_H-TV_H)/2,
+       CURSOR_RADIUS = 12 };
 enum { CURSOR_SIDE = 2 * CURSOR_RADIUS + 1 };
 enum { LANDSCAPE_BUFFER_PIXELS = (2 * VIDEO_W + 2) * (2 * VIDEO_H) };
+enum AudioNotice { NOTICE_NONE, NOTICE_SOUND, NOTICE_VOLUME };
 
 struct Cursor {
     struct Rect area;
@@ -21,12 +24,12 @@ struct MenuView {
     bool root, prev, next, scrolling;
 };
 
-extern const struct Rect view_screen, view_tv, view_spread, view_sound;
+extern const struct Rect view_screen, view_tv, view_spread;
 void view_calibration(uint16_t *fb, unsigned step, const char *status);
 void view_menu(uint16_t *fb, const struct MenuView *menu);
 void view_boot(uint16_t *fb);
 void view_background(uint16_t *fb, enum LaunchMode mode);
-void view_book(uint16_t *fb, const uint16_t *page, unsigned number);
+void view_book(uint16_t *fb, const struct Story *story, unsigned page);
 void view_pad(uint16_t *fb);
 void view_video(uint16_t *out, unsigned stride, const struct Video *source);
 struct Rect view_native_area(const struct Video *v);
@@ -43,4 +46,5 @@ void view_cursor_draw(uint16_t *fb, struct Cursor *cursor, struct Point p, enum 
                       bool pen_check);
 void view_pen_check(uint16_t *fb, struct Pen pen, enum Surface surface);
 struct Rect view_debug(uint16_t *fb, bool landscape, bool sampled, unsigned emu, unsigned lcd);
-void view_audio(uint16_t *fb, bool audible, unsigned level);
+struct Rect view_audio_notice(uint16_t *fb, bool landscape, enum AudioNotice notice,
+                              bool audible, unsigned level);

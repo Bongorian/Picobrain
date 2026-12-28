@@ -26,6 +26,11 @@ static struct {
     unsigned emulated, presented, emu_fps, lcd_fps;
     bool sampled;
 } debug;
+static struct {
+    enum AudioNotice kind;
+    uint32_t expires;
+    bool dirty;
+} audio_notice;
 
 static struct {
     struct Touch touch;
@@ -124,6 +129,17 @@ static void reset_debug(void)
     debug.sampled = false;
 }
 
+static unsigned volume_level(void)
+{
+    return menu.settings.level[menu.settings.route];
+}
+
+static struct Rect paint_audio_notice(void)
+{
+    return view_audio_notice(framebuffer, landscape, audio_notice.kind,
+                             audio_active(), volume_level());
+}
+
 static void paint_tv_in_frame(void)
 {
     if (landscape) {
@@ -131,6 +147,7 @@ static void paint_tv_in_frame(void)
         if (area.w != landscape_visible.w || area.h != landscape_visible.h) {
             view_landscape_background(framebuffer);
             if (menu.settings.options & OPT_DEBUG) paint_debug();
+            if (audio_notice.kind) paint_audio_notice();
         }
         view_landscape_video(framebuffer, &video, area);
         landscape_visible = area;
@@ -141,21 +158,15 @@ static void paint_tv_in_frame(void)
     tv_composed = true;
 }
 
-static unsigned volume_level(void)
-{
-    return menu.settings.level[menu.settings.route];
-}
-
-static void paint_playfield(enum LaunchMode mode, unsigned page, bool audible)
+static void paint_playfield(enum LaunchMode mode, unsigned page)
 {
     landscape_visible = (struct Rect){0};
     if (landscape) {
         if (!video_painted) view_landscape_background(framebuffer);
     } else {
         view_background(framebuffer, mode);
-        view_book(framebuffer, story.pages[page], page);
+        view_book(framebuffer, &story, page);
         view_pad(framebuffer);
-        view_audio(framebuffer, audible, volume_level());
         if (menu.settings.options & OPT_PEN_CHECK)
             view_pen_check(framebuffer, (struct Pen){0}, SURFACE_NONE);
     }
@@ -227,13 +238,12 @@ void brain_main(unsigned zero, unsigned mach, uintptr_t dt)
         menu_open_library(&menu);
         menu_draw();
     } else {
-        paint_playfield(launch.mode, 0, false);
+        paint_playfield(launch.mode, 0);
     }
     if (!present(view_screen, &launch.full_refresh)) return;
 
     unsigned page = 0, shown_page = 0, carry = 0, latched_buttons = 0;
-    unsigned shown_level = volume_level();
-    bool shown_audio = false, pending_frame = false, resume_sound = false;
+    bool pending_frame = false, resume_sound = false;
     bool suppress_keys = false, suppress_touch = false;
     unsigned skipped_frames = 1;
     enum Surface shown_surface = SURFACE_NONE;
@@ -267,6 +277,8 @@ void brain_main(unsigned zero, unsigned mach, uintptr_t dt)
         if (!menu_visible && (presses & KEY_MENU)) {
             resume_sound = audible;
             if (audible) audio_stop();
+            audio_notice.kind = NOTICE_NONE;
+            audio_notice.dirty = false;
             menu_visible = true;
             menu_open(&menu, running, touch.down);
             menu_commit_volume(&menu);
@@ -346,8 +358,6 @@ void brain_main(unsigned zero, unsigned mach, uintptr_t dt)
                 latched_buttons = 0;
                 suppress_touch = touch.down;
                 if (resume_sound) audio_start(menu.settings.route, volume_level());
-                shown_audio = audio_active();
-                shown_level = volume_level();
                 launch.full_refresh = forced_full || lcd_fallback || menu.settings.refresh == REFRESH_FULL;
                 fps = running ? emulator_fps() : 60;
                 frame_us = 1000000 / fps;
@@ -361,7 +371,7 @@ void brain_main(unsigned zero, unsigned mach, uintptr_t dt)
                 shown_surface = SURFACE_NONE;
                 shown_page = page;
                 if (menu.settings.options & OPT_DEBUG) reset_debug();
-                paint_playfield(launch.mode, page, shown_audio);
+                paint_playfield(launch.mode, page);
                 if (!present(view_screen, &launch.full_refresh)) return;
                 next_frame = next_video = next_ui = now_us();
             } else if (changed) {
@@ -381,12 +391,12 @@ void brain_main(unsigned zero, unsigned mach, uintptr_t dt)
             packed = (struct Rect){0};
             shown_surface = SURFACE_NONE;
             shown_page = page;
-            shown_audio = audible;
-            shown_level = volume_level();
+            audio_notice.kind = NOTICE_NONE;
+            audio_notice.dirty = false;
             video_painted |= pending_frame;
             pending_frame = false;
             if (menu.settings.options & OPT_DEBUG) reset_debug();
-            paint_playfield(launch.mode, page, audible);
+            paint_playfield(launch.mode, page);
             if (!present(view_screen, &launch.full_refresh)) return;
             continue;
         }
@@ -405,6 +415,7 @@ void brain_main(unsigned zero, unsigned mach, uintptr_t dt)
             packed = (struct Rect){0};
             page = 0;
         }
+        enum AudioNotice requested_notice = NOTICE_NONE;
         if (running && (actions & KEY_SOUND)) {
             if (audible) {
                 audio_stop();
@@ -414,6 +425,7 @@ void brain_main(unsigned zero, unsigned mach, uintptr_t dt)
             }
             audible = audio_active();
             next_frame = now = now_us();
+            requested_notice = NOTICE_SOUND;
         }
         if (running && (presses & (KEY_VOLUME_DOWN | KEY_VOLUME_UP))) {
             int delta = !!(presses & KEY_VOLUME_UP) - !!(presses & KEY_VOLUME_DOWN);
@@ -422,6 +434,12 @@ void brain_main(unsigned zero, unsigned mach, uintptr_t dt)
                 audible = audio_active();
                 now = now_us();
             }
+            if (delta) requested_notice = NOTICE_VOLUME;
+        }
+        if (requested_notice) {
+            audio_notice.kind = requested_notice;
+            audio_notice.expires = now + 1500000;
+            audio_notice.dirty = true;
         }
 
         const bool debug_on = menu.settings.options & OPT_DEBUG;
@@ -463,7 +481,7 @@ void brain_main(unsigned zero, unsigned mach, uintptr_t dt)
             continue;
         }
 
-        struct Rect debug_dirty = {0};
+        struct Rect dirty = {0};
         if (debug_on && now - debug.start >= 1000000) {
             uint32_t milliseconds = (now - debug.start)/1000;
             debug.emu_fps = (debug.emulated*1000 + milliseconds/2)/milliseconds;
@@ -471,16 +489,29 @@ void brain_main(unsigned zero, unsigned mach, uintptr_t dt)
             debug.start = now;
             debug.emulated = debug.presented = 0;
             debug.sampled = true;
-            debug_dirty = paint_debug();
+            dirty = paint_debug();
             /* Upload the small margin independently of TV and pen windows. */
             if (!launch.full_refresh) {
-                if (!present(debug_dirty, &launch.full_refresh)) return;
+                if (!present(dirty, &launch.full_refresh)) return;
                 continue;
             }
         }
+        if (audio_notice.kind && (int32_t)(now - audio_notice.expires) >= 0) {
+            audio_notice.kind = NOTICE_NONE;
+            audio_notice.dirty = true;
+        }
+        if (audio_notice.dirty) {
+            struct Rect area = paint_audio_notice();
+            audio_notice.dirty = false;
+            if (!launch.full_refresh) {
+                if (!present(area, &launch.full_refresh)) return;
+                continue;
+            }
+            dirty = rect_union(dirty, area);
+        }
         if (landscape) {
             if (!pending_frame) {
-                if (debug_dirty.w && !present(debug_dirty, &launch.full_refresh)) return;
+                if (dirty.w && !present(dirty, &launch.full_refresh)) return;
                 continue;
             }
             pending_frame = false;
@@ -502,15 +533,12 @@ void brain_main(unsigned zero, unsigned mach, uintptr_t dt)
         const enum Surface surface = pen.down ? contact.surface : SURFACE_NONE;
         const bool moved = surface != shown_surface || (surface != SURFACE_NONE &&
                            (shown_point.x != touch.pos.x || shown_point.y != touch.pos.y));
-        const bool ui_due = (int32_t)(now - next_ui) >= 0 &&
-                            (page != shown_page || moved || audible != shown_audio ||
-                             volume_level() != shown_level);
-        struct Rect dirty = debug_dirty;
+        const bool ui_due = (int32_t)(now - next_ui) >= 0 && (page != shown_page || moved);
         if (ui_due) {
             if (moved || page != shown_page)
                 dirty = rect_union(dirty, view_cursor_clear(framebuffer, &cursor));
             if (page != shown_page) {
-                view_book(framebuffer, story.pages[page], page);
+                view_book(framebuffer, &story, page);
                 if (audible) audio_service();
                 dirty = rect_union(dirty, view_spread);
             }
@@ -520,13 +548,7 @@ void brain_main(unsigned zero, unsigned mach, uintptr_t dt)
                 dirty = rect_union(dirty, cursor.area);
                 if (moved && pen_check) view_pen_check(framebuffer, pen, surface);
             }
-            if (audible != shown_audio || volume_level() != shown_level) {
-                view_audio(framebuffer, audible, volume_level());
-                dirty = rect_union(dirty, view_sound);
-            }
             shown_page = page;
-            shown_audio = audible;
-            shown_level = volume_level();
             shown_surface = surface;
             shown_point = touch.pos;
             next_ui = now + 16000;

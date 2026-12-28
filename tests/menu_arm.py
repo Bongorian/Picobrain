@@ -348,7 +348,7 @@ class Diagnostics(MenuTrial):
 
     def lcd(self, panel, region):
         super().lcd(panel, region)
-        if region in ((24, 448, 22, 32), (4, 4, 32, 22)):
+        if region in ((24, 468, 40, 12), (4, 4, 32, 22)):
             self.debug_windows.add(region)
 
 
@@ -423,19 +423,29 @@ def recorded_pen(low, high):
 
 def pen_footnote(color):
     def check(trial):
-        assert any(portrait(trial.tv, x, 846) == color for x in range(80, 120))
+        assert any(portrait(trial.tv, x, 846) == color for x in range(120, 145))
+    return check
+
+
+def audio_notice(visible, landscape=False):
+    def check(trial):
+        x, y = (479-420, 758) if landscape else (346, 838)
+        assert portrait(trial.tv, x, y) == (0x214f if visible else 0xfe60)
     return check
 
 
 def fps_overlay(visible, landscape=False):
     def check(trial):
         # The E glyph starts at the top-left of each compact readout.
-        x, y = (473, 5) if landscape else (2, 26)
+        x, y = (473, 5) if landscape else (4, 27)
         assert portrait(trial.tv, x, y) == (0x08a8 if visible else 0xfe60)
         if visible:
             # A dash occupies the middle row, while a sampled zero paints its top.
-            x, y = (473, 18) if landscape else (15, 26)
-            assert portrait(trial.tv, x, y) == 0x08a8, "FPS was not sampled"
+            if landscape:
+                assert portrait(trial.tv, 473, 18) == 0x08a8, "FPS was not sampled"
+            else:
+                assert any(portrait(trial.tv, x, 35) == 0x08a8 for x in range(1, 12)), \
+                    "FPS was not sampled"
     return check
 
 
@@ -459,13 +469,13 @@ def slot_placeholder(trial):
 
 def screen_in(region):
     def screen(trial):
-        assert portrait(trial.tv, 44, 16) == 0x08a8, "native scaling did not leave a border"
+        assert portrait(trial.tv, 44, 24) == 0x08a8, "native scaling did not leave a border"
         assert portrait(trial.tv, 155, 126) != 0x08a8, "native scaling lost game pixels"
         assert trial.region == region, trial.region
     return screen
 
 
-native = screen_in((50, 80, 224, 320))
+native = screen_in((58, 80, 224, 320))
 full = screen_in((0, 0, 854, 480))
 
 
@@ -474,9 +484,11 @@ def main(nm, boot):
     direct_pages = [action for number in (6, 0, 1, 3, 2, 4, 5)
                     for action in (*keys(str(number)), page(number))]
     live = LiveControls(sd_disk(pack), [
-        None, *keys("A+-+"), live_volume,
+        None, audio_notice(False), *keys("A"), audio_notice(True),
+        *keys("+-+"), live_volume, audio_notice(True),
+        *([None]*43), audio_notice(False),
         *direct_pages,
-        (124, 563), None, recorded_pen(0x3d8, 0x3f3),
+        (124, 576), None, recorded_pen(0x3d8, 0x3f3),
         (160, 649), None, recorded_pen(0x1fc, 0x2f7),
         *keys("R"), direction(8),
         *keys("H"), horizontal, *keys("R"), direction(1),
@@ -492,10 +504,12 @@ def main(nm, boot):
         (124, 500), pen_footnote(0x052a), None,
         (160, 649), pen_footnote(0xf420), None,
         *([None]*32), fps_overlay(True),
-        *keys("H"), *([None]*32), fps_overlay(True, landscape=True), *keys("H"),
+        *keys("H"), audio_notice(False, landscape=True), *keys("+"),
+        audio_notice(True, landscape=True), *([None]*43),
+        fps_overlay(True, landscape=True), audio_notice(False, landscape=True), *keys("H"),
     ])
     run(nm, boot, scenario=diagnostics, fast_ram=True)
-    assert diagnostics.debug_windows == {(24, 448, 22, 32), (4, 4, 32, 22)}
+    assert diagnostics.debug_windows == {(24, 468, 40, 12), (4, 4, 32, 22)}
     reboot = MenuTrial(diagnostic_disk, [
         None, (124, 500), pen_footnote(0x052a), None,
         *keys("BDDE" + "DDDEBB"),  # Disable only DEBUG INFO.
