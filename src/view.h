@@ -8,7 +8,7 @@ enum { TV_W = 400, TV_H = 300,
        CURSOR_RADIUS = 12 };
 enum { CURSOR_SIDE = 2 * CURSOR_RADIUS + 1 };
 enum { LANDSCAPE_BUFFER_PIXELS = (2 * VIDEO_W + 2) * (2 * VIDEO_H) };
-enum AudioNotice { NOTICE_NONE, NOTICE_SOUND, NOTICE_VOLUME };
+enum PlayNotice { NOTICE_NONE, NOTICE_SOUND, NOTICE_VOLUME, NOTICE_SHOT_OK, NOTICE_SHOT_ERROR };
 
 struct Cursor {
     struct Rect area;
@@ -46,5 +46,5 @@ void view_cursor_draw(uint16_t *fb, struct Cursor *cursor, struct Point p, enum 
                       bool pen_check);
 void view_pen_check(uint16_t *fb, struct Pen pen, enum Surface surface);
 struct Rect view_debug(uint16_t *fb, bool landscape, bool sampled, unsigned emu, unsigned lcd);
-struct Rect view_audio_notice(uint16_t *fb, bool landscape, enum AudioNotice notice,
-                              bool audible, unsigned level);
+struct Rect view_notice(uint16_t *fb, bool landscape, enum PlayNotice notice,
+                        bool audible, unsigned level);

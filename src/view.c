@@ -637,8 +637,8 @@ void view_menu(uint16_t *fb, const struct MenuView *menu)
     if (menu->next) menu_button(fb, 321, 139, "NEXT");
 }
 
-struct Rect view_audio_notice(uint16_t *fb, bool landscape, enum AudioNotice notice,
-                              bool audible, unsigned level)
+struct Rect view_notice(uint16_t *fb, bool landscape, enum PlayNotice notice,
+                        bool audible, unsigned level)
 {
     enum { NATIVE_X = LCD_W-96, NATIVE_W = 84, NATIVE_Y = LCD_H-60, NATIVE_H = 44 };
     const struct Rect area = landscape
@@ -650,11 +650,13 @@ struct Rect view_audio_notice(uint16_t *fb, bool landscape, enum AudioNotice not
 
     char volume[] = "VOL 00";
     digits(volume+4, level, 2);
+    const char *line = notice == NOTICE_SOUND ? "SOUND" : "SHOT";
+    const char *state = notice == NOTICE_SOUND ? (audible ? "ON" : "OFF") :
+                        notice == NOTICE_SHOT_OK ? "SAVED" : "ERROR";
     if (landscape) {
-        if (notice == NOTICE_SOUND) {
-            const char *state = audible ? "ON" : "OFF";
-            draw_label(fb, NATIVE_X+(NATIVE_W-label_width("SOUND", 2))/2,
-                       NATIVE_Y+5, "SOUND", WHITE, 2, true);
+        if (notice != NOTICE_VOLUME) {
+            draw_label(fb, NATIVE_X+(NATIVE_W-label_width(line, 2))/2,
+                       NATIVE_Y+5, line, WHITE, 2, true);
             draw_label(fb, NATIVE_X+(NATIVE_W-label_width(state, 2))/2,
                        NATIVE_Y+24, state, YELLOW, 2, true);
         } else {
@@ -662,8 +664,14 @@ struct Rect view_audio_notice(uint16_t *fb, bool landscape, enum AudioNotice not
                        NATIVE_Y+(NATIVE_H-14)/2, volume, WHITE, 2, true);
         }
     } else {
-        const char *text = notice == NOTICE_VOLUME ? volume : audible ? "SOUND ON" : "SOUND OFF";
-        label(fb, area.x+(area.w-label_width(text, 2))/2, area.y+1, text, WHITE, 2);
+        if (notice == NOTICE_VOLUME) {
+            label(fb, area.x+(area.w-label_width(volume, 2))/2, area.y+1, volume, WHITE, 2);
+        } else {
+            const unsigned left = label_width(line, 2)+14;
+            const unsigned x = area.x+(area.w-left-label_width(state, 2))/2;
+            label(fb, x, area.y+1, line, WHITE, 2);
+            label(fb, x+left, area.y+1, state, WHITE, 2);
+        }
     }
     return area;
 }

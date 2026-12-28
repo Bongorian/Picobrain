@@ -27,10 +27,10 @@ static struct {
     bool sampled;
 } debug;
 static struct {
-    enum AudioNotice kind;
+    enum PlayNotice kind;
     uint32_t expires;
     bool dirty;
-} audio_notice;
+} play_notice;
 
 static struct {
     struct Touch touch;
@@ -134,9 +134,25 @@ static unsigned volume_level(void)
     return menu.settings.level[menu.settings.route];
 }
 
-static struct Rect paint_audio_notice(void)
+static void show_notice(enum PlayNotice kind, uint32_t now)
 {
-    return view_audio_notice(framebuffer, landscape, audio_notice.kind,
+    play_notice.kind = kind;
+    play_notice.expires = now + 1500000;
+    play_notice.dirty = true;
+}
+
+static bool screenshot_pressed(KeyMask presses)
+{
+    if (!(presses & KEY_SCREENSHOT) || menu.waiting) return false;
+    if (menu_visible || (input.physical & KEY_SHIFT)) return true;
+    for (unsigned i = 0; i < GAME_KEYS; ++i)
+        if (menu.settings.binding[i] == SCAN_M) return false;
+    return true;
+}
+
+static struct Rect paint_play_notice(void)
+{
+    return view_notice(framebuffer, landscape, play_notice.kind,
                              audio_active(), volume_level());
 }
 
@@ -147,7 +163,7 @@ static void paint_tv_in_frame(void)
         if (area.w != landscape_visible.w || area.h != landscape_visible.h) {
             view_landscape_background(framebuffer);
             if (menu.settings.options & OPT_DEBUG) paint_debug();
-            if (audio_notice.kind) paint_audio_notice();
+            if (play_notice.kind) paint_play_notice();
         }
         view_landscape_video(framebuffer, &video, area);
         landscape_visible = area;
@@ -264,7 +280,8 @@ void brain_main(unsigned zero, unsigned mach, uintptr_t dt)
         bool audible = audio_active();
         uint32_t now = now_us();
         poll_input(now);
-        if ((menu_visible || (input.presses & (KEY_MENU | KEY_HOME))) && !lcd_ready()) {
+        const bool screenshot = (!suppress_keys || menu_visible) && screenshot_pressed(input.presses);
+        if ((menu_visible || screenshot || (input.presses & (KEY_MENU | KEY_HOME))) && !lcd_ready()) {
             if (lcd_stalled() && !recover_lcd(&launch.full_refresh)) return;
             continue;
         }
@@ -274,11 +291,36 @@ void brain_main(unsigned zero, unsigned mach, uintptr_t dt)
         if (suppress_keys && !input.physical) suppress_keys = false;
         if (suppress_touch && !touch.down) suppress_touch = false;
 
+        if (screenshot) {
+            if (!menu_visible && (video_painted || pending_frame) && !tv_composed) {
+                /* Synchronize the full image with the latest packed game frame. */
+                paint_tv_in_frame();
+                if (!present(view_screen, &launch.full_refresh)) return;
+                video_painted = true;
+                pending_frame = false;
+                packed = (struct Rect){0};
+            }
+            if (audible) audio_stop();
+            const bool saved = storage_screenshot(framebuffer, !menu_visible && landscape);
+            if (audible) audio_start(menu.settings.route, volume_level());
+            next_frame = next_video = next_ui = now_us();
+            if (!menu_visible) suppress_keys = input.physical != 0;
+            if (menu_visible) {
+                menu.status = saved ? "SCREENSHOT SAVED" : "SCREENSHOT FAILED";
+                menu_draw();
+                if (!present(view_screen, &launch.full_refresh)) return;
+            } else {
+                if (menu.settings.options & OPT_DEBUG) reset_debug();
+                show_notice(saved ? NOTICE_SHOT_OK : NOTICE_SHOT_ERROR, next_frame);
+            }
+            continue;
+        }
+
         if (!menu_visible && (presses & KEY_MENU)) {
             resume_sound = audible;
             if (audible) audio_stop();
-            audio_notice.kind = NOTICE_NONE;
-            audio_notice.dirty = false;
+            play_notice.kind = NOTICE_NONE;
+            play_notice.dirty = false;
             menu_visible = true;
             menu_open(&menu, running, touch.down);
             menu_commit_volume(&menu);
@@ -391,8 +433,8 @@ void brain_main(unsigned zero, unsigned mach, uintptr_t dt)
             packed = (struct Rect){0};
             shown_surface = SURFACE_NONE;
             shown_page = page;
-            audio_notice.kind = NOTICE_NONE;
-            audio_notice.dirty = false;
+            play_notice.kind = NOTICE_NONE;
+            play_notice.dirty = false;
             video_painted |= pending_frame;
             pending_frame = false;
             if (menu.settings.options & OPT_DEBUG) reset_debug();
@@ -415,7 +457,7 @@ void brain_main(unsigned zero, unsigned mach, uintptr_t dt)
             packed = (struct Rect){0};
             page = 0;
         }
-        enum AudioNotice requested_notice = NOTICE_NONE;
+        enum PlayNotice requested_notice = NOTICE_NONE;
         if (running && (actions & KEY_SOUND)) {
             if (audible) {
                 audio_stop();
@@ -436,11 +478,7 @@ void brain_main(unsigned zero, unsigned mach, uintptr_t dt)
             }
             if (delta) requested_notice = NOTICE_VOLUME;
         }
-        if (requested_notice) {
-            audio_notice.kind = requested_notice;
-            audio_notice.expires = now + 1500000;
-            audio_notice.dirty = true;
-        }
+        if (requested_notice) show_notice(requested_notice, now);
 
         const bool debug_on = menu.settings.options & OPT_DEBUG;
         int32_t lag = now - next_frame;
@@ -496,13 +534,13 @@ void brain_main(unsigned zero, unsigned mach, uintptr_t dt)
                 continue;
             }
         }
-        if (audio_notice.kind && (int32_t)(now - audio_notice.expires) >= 0) {
-            audio_notice.kind = NOTICE_NONE;
-            audio_notice.dirty = true;
+        if (play_notice.kind && (int32_t)(now - play_notice.expires) >= 0) {
+            play_notice.kind = NOTICE_NONE;
+            play_notice.dirty = true;
         }
-        if (audio_notice.dirty) {
-            struct Rect area = paint_audio_notice();
-            audio_notice.dirty = false;
+        if (play_notice.dirty) {
+            struct Rect area = paint_play_notice();
+            play_notice.dirty = false;
             if (!launch.full_refresh) {
                 if (!present(area, &launch.full_refresh)) return;
                 continue;

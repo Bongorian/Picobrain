@@ -36,11 +36,13 @@ LCDIFがバスエラーを返すか、転送が100 ms経過しても完了しな
 
 ## SDへの保存
 
-ファームウェアはブートローダーが選択済みのカードをSSP1で扱います。第1パーティションのFAT32は読み取り専用で、`ROMS/PICO` 内のファイルを読み込みます。第2パーティションのPicobrain専用領域に、設定と3つのステートスロットを保存します。保存領域はFAT32パーティションの前後どちらにあっても使えます。既存のFAT32カードにファイルだけを追加した場合、専用領域がなければ設定はその起動中だけ有効です。[NXP i.MX28リファレンスマニュアル](https://www.nxp.jp/docs/en/reference-manual/MCIMX28RM.pdf) · [Microsoft FAT32仕様](https://www.ercankoclar.com/wp-content/uploads/2017/11/Microsoft-Extensible-Firmware-Initiative-FAT32-File-System-Specification-ANA-KAYNAK.pdf)
+ファームウェアはブートローダーが選択済みのカードをSSP1で扱います。第1パーティションのFAT32から `ROMS/PICO` 内のファイルを読み込み、スクリーンショットを `PICO5X/SHOTS` に追加します。第2パーティションのPicobrain専用領域に、設定と3つのステートスロットを保存します。保存領域はFAT32パーティションの前後どちらにあっても使えます。既存のFAT32カードにファイルだけを追加した場合、専用領域がなければ設定はその起動中だけ有効です。[NXP i.MX28リファレンスマニュアル](https://www.nxp.jp/docs/en/reference-manual/MCIMX28RM.pdf) · [Microsoft FAT32仕様](https://www.ercankoclar.com/wp-content/uploads/2017/11/Microsoft-Extensible-Firmware-Initiative-FAT32-File-System-Specification-ANA-KAYNAK.pdf)
 
 各保存先は2つの領域を交互に使います。データを書き終えてから世代番号とCRCを含むヘッダーを書き込みます。読み込み時に最新世代のデータが壊れていれば、前の世代に戻ります。保存時は全バイトが0のセクターを記録し、該当セクターの読み書きを省きます。旧版で作成したステートも読み込めます。ステート形式は同梱のPicoDriveコア用です。
 
 サムネイルは保存領域末尾の予約済みセクターに置きます。各世代の80×50ピクセルのRGB565画像とページ番号は、その世代のヘッダーで確定します。画像は1回の保存につき最大16セクターを書き込み、サムネイル付きのスロットを一覧に表示するときに読み込みます。画像を読み出せない場合も、ステートは従来のCRC検証で復元できます。
+
+スクリーンショットはRGB565のBMPです。画像データを書き終えてからFATを更新し、最後にファイルの項目を書き込みます。画像の保存中はプレイと音声出力が一時停止します。
 
 ## PW-SH5実機での計測
 

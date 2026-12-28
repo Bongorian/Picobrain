@@ -11,6 +11,9 @@ _Static_assert(THUMB_BASE + STATE_SLOTS*2*THUMB_SECTORS <= SAVE_SECTORS, "save p
 
 static struct {
     uint32_t root, fat, fat_size, data, clusters, per_cluster, journal, rom_dir;
+    uint32_t info[2];
+    unsigned fat_copies;
+    bool info_invalidated, capture_failed;
 } fs;
 static Sector sector, fat_sector;
 static uint32_t cached_fat;
@@ -18,6 +21,18 @@ static unsigned rom_buffer;
 
 static uint32_t u16(const uint8_t *p) { return p[0] | (unsigned)p[1] << 8; }
 static uint32_t u32(const uint8_t *p) { return u16(p) | u16(p+2) << 16; }
+
+static void put16(uint8_t *p, uint32_t value)
+{
+    p[0] = value;
+    p[1] = value >> 8;
+}
+
+static void put32(uint8_t *p, uint32_t value)
+{
+    put16(p, value);
+    put16(p+2, value >> 16);
+}
 
 uint32_t data_crc(const void *data, size_t size)
 {
@@ -94,6 +109,12 @@ bool storage_mount(void)
     fs.root = u32(bpb+44);
     fs.fat = first + reserved + active*fat_size;
     fs.fat_size = fat_size;
+    fs.fat_copies = flags & 0x80 ? 1 : fats;
+    const uint32_t info = u16(bpb+48), backup = u16(bpb+50);
+    if (info && info < reserved && info != backup) {
+        fs.info[0] = first+info;
+        if (backup && backup+info < reserved) fs.info[1] = first+backup+info;
+    }
     uint32_t overhead = reserved + fats*fat_size;
     fs.data = first + overhead;
     fs.per_cluster = cluster_size;
@@ -199,7 +220,7 @@ static bool extension(const uint16_t *ext, const char *expected)
 
 struct DirectoryQuery {
     const char *short_key;
-    bool subdirectory, found;
+    bool subdirectory, found, strict_type;
     struct CardFile file;
     struct Library *list;
     const struct RomEntry *pair;
@@ -221,8 +242,11 @@ static bool directory(uint32_t cluster, struct DirectoryQuery *query)
                 bool use_long = name.valid && !name.next && name.text[0] &&
                                 name.checksum == short_name_checksum(e);
                 name.valid = false;
-                if (e[0] == 0xe5 || e[0] == '.' || (e[11] & 0x0e)) continue;
+                if (e[0] == 0xe5 || e[0] == '.') continue;
                 const bool folder = (e[11] & 0x10) != 0;
+                if (query->strict_type && !memcmp(e, query->short_key, 11) &&
+                    (folder != query->subdirectory || (e[11] & 0x0e))) return false;
+                if (e[11] & 0x0e) continue;
                 struct CardFile file = {entry_cluster(e), u32(e+28)};
                 if (query->short_key) {
                     if (folder == query->subdirectory && !memcmp(e, query->short_key, 11)) {
@@ -350,6 +374,321 @@ bool storage_demo(struct Story *story)
 {
     struct DirectoryQuery demo = {.short_key = "DEMO    BIN"};
     return fs.root && directory(fs.root, &demo) && demo.found && read_rom(demo.file, story);
+}
+
+enum { FAT_MASK = 0x0fffffff, FAT_EOC = 0x0ffffff8,
+       BMP_HEADER_SIZE = 66, BMP_SIZE = BMP_HEADER_SIZE + 2*LCD_W*LCD_H,
+       BMP_SECTORS = (BMP_SIZE+511)/512, CAPTURE_LIMIT = 9999,
+       CAPTURE_DIR_LIMIT = 1024 };
+static uint32_t shot_clusters[BMP_SECTORS];
+
+static bool capture_fat_page(unsigned page, Sector *out)
+{
+    if (!sd_read(fs.fat+page, out)) return false;
+    if (fs.fat_copies == 1) return true;
+    Sector mirror;
+    return sd_read(fs.fat+fs.fat_size+page, &mirror) && !memcmp(out, &mirror, sizeof mirror);
+}
+
+static uint32_t capture_next(uint32_t cluster)
+{
+    Sector fat;
+    if (!valid_cluster(cluster) || !capture_fat_page(cluster/128, &fat)) return 0;
+    return fat.words[cluster%128] & FAT_MASK;
+}
+
+static bool capture_free_clusters(uint32_t *out, unsigned count)
+{
+    Sector fat;
+    unsigned page = UINT32_MAX;
+    for (uint32_t cluster = 2; valid_cluster(cluster); ++cluster) {
+        if (cluster/128 != page) {
+            page = cluster/128;
+            if (!capture_fat_page(page, &fat)) return false;
+        }
+        if (!(fat.words[cluster%128] & FAT_MASK)) {
+            *out++ = cluster;
+            if (!--count) return true;
+        }
+    }
+    return false;
+}
+
+static bool capture_invalidate_fsinfo(void)
+{
+    if (fs.info_invalidated) return true;
+    for (unsigned i = 0; i < 2 && fs.info[i]; ++i) {
+        if (!sd_read(fs.info[i], &sector)) return false;
+        if (u32(sector.bytes) != 0x41615252 || u32(sector.bytes+484) != 0x61417272 ||
+            u32(sector.bytes+508) != 0xaa550000) continue;
+        if (sector.words[488/4] == UINT32_MAX && sector.words[492/4] == UINT32_MAX) continue;
+        /* The host can recalculate both hints after a new allocation. */
+        sector.words[488/4] = sector.words[492/4] = UINT32_MAX;
+        if (!sd_write(fs.info[i], &sector)) return false;
+    }
+    fs.info_invalidated = true;
+    return true;
+}
+
+static bool capture_write_fat(unsigned page, const Sector *before, const Sector *after)
+{
+    cached_fat = 0;
+    for (unsigned copy = 0; copy < fs.fat_copies; ++copy) {
+        if (sd_write(fs.fat+page+copy*fs.fat_size, after)) continue;
+        /* Include the failing copy, as its write may have reached the card. */
+        for (unsigned restore = 0; restore <= copy; ++restore)
+            if (!sd_write(fs.fat+page+restore*fs.fat_size, before)) fs.capture_failed = true;
+        return false;
+    }
+    return true;
+}
+
+static unsigned capture_write_chain(const uint32_t *clusters, unsigned count, bool clear)
+{
+    unsigned done = 0;
+    while (done < count) {
+        const unsigned page = clusters[done]/128;
+        Sector before;
+        if (!capture_fat_page(page, &before)) break;
+        Sector after = before;
+        unsigned end = done;
+        do {
+            uint32_t *entry = &after.words[clusters[end]%128];
+            if (!clear && (*entry & FAT_MASK)) return done;
+            uint32_t next = end+1 < count ? clusters[end+1] : FAT_MASK;
+            *entry = (*entry & ~FAT_MASK) | (clear ? 0 : next);
+            ++end;
+        } while (end < count && clusters[end]/128 == page);
+        if (!capture_write_fat(page, &before, &after)) break;
+        done = end;
+    }
+    return done;
+}
+
+static bool capture_link_directory(uint32_t tail, uint32_t next)
+{
+    Sector before;
+    const unsigned page = tail/128;
+    if (!capture_fat_page(page, &before) || (before.words[tail%128] & FAT_MASK) < FAT_EOC)
+        return false;
+    Sector after = before;
+    after.words[tail%128] = (after.words[tail%128] & ~FAT_MASK) | next;
+    return capture_write_fat(page, &before, &after);
+}
+
+struct CaptureSlot {
+    uint32_t lba, following;
+    unsigned offset;
+    uint8_t marker;
+};
+
+static unsigned capture_number(const uint8_t *entry)
+{
+    if (memcmp(entry, "SHOT", 4) || memcmp(entry+8, "BMP", 3)) return 0;
+    unsigned number = 0;
+    for (unsigned i = 4; i < 8; ++i) {
+        if (entry[i] < '0' || entry[i] > '9') return 0;
+        number = 10*number + entry[i]-'0';
+    }
+    return number;
+}
+
+static bool capture_slot(uint32_t cluster, struct CaptureSlot *slot, unsigned *latest)
+{
+    bool long_name = false;
+    uint32_t tail = 0;
+    for (unsigned visited = 0; valid_cluster(cluster) && visited < CAPTURE_DIR_LIMIT; ++visited) {
+        for (unsigned block = 0; block < fs.per_cluster; ++block) {
+            const uint32_t lba = cluster_lba(cluster)+block;
+            if (!sd_read(lba, &sector)) return false;
+            for (unsigned off = 0; off < 512; off += 32) {
+                const uint8_t *entry = sector.bytes+off;
+                const uint8_t marker = entry[0];
+                if (!slot->lba && !long_name && (!marker || marker == 0xe5)) {
+                    *slot = (struct CaptureSlot){.lba = lba, .offset = off, .marker = marker};
+                    if (!marker && off == 480) {
+                        if (block+1 < fs.per_cluster) slot->following = lba+1;
+                        else {
+                            uint32_t next = capture_next(cluster);
+                            if (valid_cluster(next)) slot->following = cluster_lba(next);
+                            else if (next < FAT_EOC) return false;
+                        }
+                    }
+                }
+                if (!marker) return slot->lba != 0;
+                long_name = marker != 0xe5 && entry[11] == 0x0f;
+                if (latest && !long_name) {
+                    const unsigned number = capture_number(entry);
+                    if (number > *latest) *latest = number;
+                }
+            }
+        }
+        uint32_t next = capture_next(cluster);
+        if (next >= FAT_EOC) {
+            tail = cluster;
+            break;
+        }
+        cluster = next;
+    }
+    if (!tail || (latest && *latest >= CAPTURE_LIMIT)) return false;
+    if (slot->lba) return true;
+
+    uint32_t extension;
+    if (!capture_free_clusters(&extension, 1) || !capture_invalidate_fsinfo()) return false;
+    const uint32_t lba = cluster_lba(extension);
+    sector = (Sector){0};
+    for (unsigned block = 0; block < fs.per_cluster; ++block)
+        if (!sd_write(lba+block, &sector)) return false;
+    if (capture_write_chain(&extension, 1, false) != 1) return false;
+    if (!capture_link_directory(tail, extension)) {
+        if (!fs.capture_failed) capture_write_chain(&extension, 1, true);
+        return false;
+    }
+    *slot = (struct CaptureSlot){.lba = lba};
+    return true;
+}
+
+static void capture_entry(uint8_t *entry, const char *name, uint8_t attribute,
+                          uint32_t start, uint32_t size)
+{
+    memset(entry, 0, 32);
+    memcpy(entry, name, 11);
+    entry[11] = attribute;
+    put16(entry+16, 33);
+    put16(entry+18, 33);
+    put16(entry+24, 33);
+    put16(entry+20, start >> 16);
+    put16(entry+26, start);
+    put32(entry+28, size);
+}
+
+enum CaptureCommit { CAPTURE_ABORTED, CAPTURE_COMMITTED, CAPTURE_UNCERTAIN };
+
+static enum CaptureCommit capture_publish(const struct CaptureSlot *slot, const char *name,
+                                          uint8_t attribute, uint32_t first, uint32_t size)
+{
+    if (slot->following) {
+        if (!sd_read(slot->following, &sector)) return CAPTURE_ABORTED;
+        if (sector.bytes[0]) {
+            sector.bytes[0] = 0;
+            if (!sd_write(slot->following, &sector)) return CAPTURE_ABORTED;
+        }
+    }
+    if (!sd_read(slot->lba, &sector) || sector.bytes[slot->offset] != slot->marker)
+        return CAPTURE_ABORTED;
+    uint8_t *entry = sector.bytes+slot->offset;
+    uint8_t before[32], expected[32];
+    memcpy(before, entry, sizeof before);
+    capture_entry(expected, name, attribute, first, size);
+    if (!slot->marker && slot->offset < 480) entry[32] = 0;
+    memcpy(entry, expected, sizeof expected);
+    if (sd_write(slot->lba, &sector)) return CAPTURE_COMMITTED;
+    if (sd_read(slot->lba, &sector)) {
+        if (!memcmp(entry, expected, sizeof expected)) return CAPTURE_COMMITTED;
+        if (!memcmp(entry, before, sizeof before)) return CAPTURE_ABORTED;
+    }
+    /* A timed-out write may have published the entry. Keep any referenced clusters. */
+    fs.capture_failed = true;
+    return CAPTURE_UNCERTAIN;
+}
+
+static uint32_t capture_directory(void)
+{
+    struct DirectoryQuery app = {.short_key = "PICO5X     ", .subdirectory = true};
+    struct DirectoryQuery shots = {.short_key = "SHOTS      ", .subdirectory = true, .strict_type = true};
+    if (!directory(fs.root, &app) || !app.found || !directory(app.file.cluster, &shots))
+        return 0;
+    if (shots.found) return shots.file.cluster;
+
+    struct CaptureSlot slot = {0};
+    uint32_t cluster;
+    if (!capture_slot(app.file.cluster, &slot, NULL) ||
+        !capture_free_clusters(&cluster, 1) || !capture_invalidate_fsinfo())
+        return 0;
+    const uint32_t lba = cluster_lba(cluster);
+    sector = (Sector){0};
+    capture_entry(sector.bytes, ".          ", 0x10, cluster, 0);
+    capture_entry(sector.bytes+32, "..         ", 0x10, app.file.cluster, 0);
+    if (!sd_write(lba, &sector)) return 0;
+    sector = (Sector){0};
+    for (unsigned i = 1; i < fs.per_cluster; ++i)
+        if (!sd_write(lba+i, &sector)) return 0;
+    if (capture_write_chain(&cluster, 1, false) != 1) return 0;
+    const enum CaptureCommit result = capture_publish(&slot, shots.short_key, 0x10, cluster, 0);
+    if (result == CAPTURE_ABORTED) capture_write_chain(&cluster, 1, true);
+    return result == CAPTURE_COMMITTED ? cluster : 0;
+}
+
+static void capture_bmp_sector(Sector *out, const uint16_t *frame, bool landscape, unsigned offset)
+{
+    const unsigned width = landscape ? LCD_W : PORTRAIT_W;
+    const unsigned height = landscape ? LCD_H : PORTRAIT_H;
+    unsigned header = 0;
+    if (!offset) {
+        *out = (Sector){0};
+        memcpy(out->bytes, "BM", 2);
+        put32(out->bytes+2, BMP_SIZE);
+        put32(out->bytes+10, BMP_HEADER_SIZE);
+        put32(out->bytes+14, 40);
+        put32(out->bytes+18, width);
+        put32(out->bytes+22, -(uint32_t)height);
+        put16(out->bytes+26, 1);
+        put16(out->bytes+28, 16);
+        put32(out->bytes+30, 3);
+        put32(out->bytes+34, BMP_SIZE-BMP_HEADER_SIZE);
+        put32(out->bytes+54, 0xf800);
+        put32(out->bytes+58, 0x07e0);
+        put32(out->bytes+62, 0x001f);
+        header = BMP_HEADER_SIZE;
+    }
+    const unsigned bytes = BMP_SIZE-offset < 512 ? BMP_SIZE-offset : 512;
+    if (bytes < 512) memset(out->bytes+bytes, 0, 512-bytes);
+    unsigned pixel = (offset+header-BMP_HEADER_SIZE)/2;
+    unsigned left = (bytes-header)/2;
+    if (landscape) {
+        memcpy(out->bytes+header, frame+pixel, 2*left);
+        return;
+    }
+    uint8_t *dest = out->bytes+header;
+    while (left) {
+        const unsigned x = pixel%width, y = pixel/width;
+        const unsigned count = left < width-x ? left : width-x;
+        const uint16_t *row = frame+landscape_index(x, y);
+        for (unsigned i = 0; i < count; ++i) put16(dest+2*i, row[-(int)(i*LCD_W)]);
+        dest += 2*count;
+        pixel += count;
+        left -= count;
+    }
+}
+
+bool storage_screenshot(const uint16_t *frame, bool landscape)
+{
+    if (!fs.root || fs.capture_failed) return false;
+    const uint32_t dir = capture_directory();
+    struct CaptureSlot slot = {0};
+    unsigned latest = 0;
+    if (!dir || !capture_slot(dir, &slot, &latest) || latest >= CAPTURE_LIMIT) return false;
+
+    const unsigned count = (BMP_SECTORS+fs.per_cluster-1)/fs.per_cluster;
+    if (!capture_free_clusters(shot_clusters, count) || !capture_invalidate_fsinfo()) return false;
+    for (unsigned block = 0; block < BMP_SECTORS; ++block) {
+        const uint32_t lba = cluster_lba(shot_clusters[block/fs.per_cluster]) + block%fs.per_cluster;
+        capture_bmp_sector(&sector, frame, landscape, block*512);
+        if (!sd_write(lba, &sector)) return false;
+    }
+    unsigned assigned = capture_write_chain(shot_clusters, count, false);
+    if (assigned != count) {
+        if (!fs.capture_failed && capture_write_chain(shot_clusters, assigned, true) != assigned)
+            fs.capture_failed = true;
+        return false;
+    }
+    char name[] = "SHOT0000BMP";
+    for (unsigned digit = 8, n = latest+1; digit > 4; n /= 10) name[--digit] += n%10;
+    /* Until the final directory write the incomplete capture is invisible. */
+    const enum CaptureCommit result = capture_publish(&slot, name, 0x20, shot_clusters[0], BMP_SIZE);
+    if (result == CAPTURE_ABORTED && capture_write_chain(shot_clusters, count, true) != count)
+        fs.capture_failed = true;
+    return result == CAPTURE_COMMITTED;
 }
 
 void storage_keep_rom(void)

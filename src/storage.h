@@ -31,6 +31,7 @@ bool storage_mount(void);
 bool storage_library(struct Library *list);
 enum RomLoad storage_rom(const struct RomEntry *entry, struct Story *story);
 bool storage_demo(struct Story *story);
+bool storage_screenshot(const uint16_t *frame, bool landscape);
 void storage_keep_rom(void);
 bool storage_ready(void);
 bool storage_save(unsigned slot, uint32_t rom_crc, uint32_t rom_size,

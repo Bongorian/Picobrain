@@ -22,7 +22,7 @@ BOOT, SAVE = 2048, 133120
 THUMB_BASE = SAVE+5+6*321
 KEYS = {"U": (3, 4), "D": (1, 4), "L": (2, 4), "R": (3, 3),
         "E": (0, 4), "B": (4, 4), "X": (2, 6), "C": (3, 6), "T": (5, 1),
-        "H": (0, 5), "+": (4, 6), "-": (5, 6), "A": (6, 6)}
+        "H": (0, 5), "+": (4, 6), "-": (5, 6), "A": (6, 6), "M": (2, 3)}
 KEYS.update({str(n): (col, 0) for n, col in enumerate((0, 6, 5, 4, 3, 2, 1))})
 ZERO = bytes(512)
 
@@ -54,7 +54,7 @@ def fat_long_name(name, short_name, bad_checksum=False):
     return parts
 
 
-def sd_disk(pack, raw=None, nested=False, extra=0):
+def sd_disk(pack, raw=None, nested=False, extra=0, screenshots=False):
     disk = {}
 
     def sector(lba):
@@ -66,20 +66,33 @@ def sd_disk(pack, raw=None, nested=False, extra=0):
     struct.pack_into("<B3xII", mbr, 466, 0xda, SAVE, 2048)
     mbr[510:512] = b"\x55\xaa"
     bpb = sector(BOOT)
-    struct.pack_into("<H B H B", bpb, 11, 512, 1, 32, 1)
+    copies = 2 if screenshots else 1
+    struct.pack_into("<H B H B", bpb, 11, 512, 1, 32, copies)
     struct.pack_into("<III", bpb, 32, 131072, 1024, 0)
     struct.pack_into("<I", bpb, 44, 2)
     bpb[510:512] = mbr[510:512]
     fat = BOOT+32
-    data = fat+1024
+    data = fat+1024*copies
 
     def chain(clusters):
         for cluster, following in zip(clusters, clusters[1:] + [0x0fffffff]):
-            struct.pack_into("<I", sector(fat + cluster//128), cluster%128*4, following)
+            for copy in range(copies):
+                struct.pack_into("<I", sector(fat + copy*1024 + cluster//128),
+                                 cluster%128*4, following)
 
     root = sector(data)
     root[:11], root[11], root[26] = b"ROMS       ", 16, 3
     chain([2])
+    if screenshots:
+        root[64:96] = store_record(bytearray(32), b"PICO5X     ", 7)
+        root[75] = 0x10
+        chain([7])
+        struct.pack_into("<HH", bpb, 48, 1, 6)
+        for lba in (BOOT+1, BOOT+7):
+            info = sector(lba)
+            struct.pack_into("<I", info, 0, 0x41615252)
+            struct.pack_into("<3I", info, 484, 0x61417272, 120000, 30)
+            struct.pack_into("<I", info, 508, 0xaa550000)
     if nested:
         roms = sector(data+1)
         roms[:11], roms[11], roms[26] = b"PICO       ", 16, 4
@@ -233,12 +246,15 @@ class MenuTrial:
         self.finish_word()
 
     def sd_write(self, _cpu, _kind, _addr, _size, value, _):
-        assert self.command == 24 and self.writing and SAVE < self.lba < SAVE+2048
+        assert self.command == 24 and self.writing and self.writable_sector()
         struct.pack_into("<I", self.transfer, 4*self.word, value)
         if self.word == 127:
             self.disk[self.lba] = self.transfer
             self.writes += 1
         self.finish_word()
+
+    def writable_sector(self):
+        return SAVE < self.lba < SAVE+2048
 
     def finish_word(self):
         self.word += 1
@@ -350,6 +366,89 @@ class Diagnostics(MenuTrial):
         super().lcd(panel, region)
         if region in ((24, 468, 40, 12), (4, 4, 32, 22)):
             self.debug_windows.add(region)
+
+
+class Screenshots(MenuTrial):
+    fat, data = BOOT+32, BOOT+32+2048
+
+    def __init__(self, disk, script):
+        super().__init__(disk, script)
+        self.images = []
+        self.fail_write = False
+
+    def attach(self, *args):
+        super().attach(*args)
+        self.hook("storage_screenshot", self.record_picture)
+        self.cpu.hook_add(UC_HOOK_MEM_READ, self.finish_error, begin=STATUS, end=STATUS)
+
+    def record_picture(self, cpu, *_):
+        pointer = cpu.reg_read(UC_ARM_REG_R0)
+        native = cpu.reg_read(UC_ARM_REG_R1)
+        pixels = bytes(cpu.mem_read(pointer, 854*480*2))
+        assert pixels == self.tv, "screenshot does not match the displayed frame"
+        self.images.append((pixels, native))
+
+    def writable_sector(self):
+        return BOOT < self.lba < SAVE
+
+    def sd_control(self, *args):
+        super().sd_control(*args)
+        if self.fail_write and self.command == 24:
+            self.fail_write = False
+            self.put(STATUS, PRESENT | EMPTY | 0x10)
+
+    def finish_error(self, *_):
+        if self.get(STATUS) & 0x10:
+            self.put(SSP, self.get(SSP) & ~RUN)
+
+    def chain(self, first):
+        visited = set()
+        while first < 0x0ffffff8:
+            assert 2 <= first and first not in visited
+            visited.add(first)
+            yield self.disk[self.data+first-2]
+            page = self.fat+first//128
+            assert self.disk[page] == self.disk[page+1024]
+            first = struct.unpack_from("<I", self.disk[page], 4*(first%128))[0]
+
+    def directory(self, first):
+        raw = b"".join(self.chain(first))
+        return [raw[i:i+32] for i in range(0, len(raw), 32) if raw[i] not in (0, 0xe5)]
+
+    def shots(self):
+        app = self.directory(7)
+        entry = next(item for item in app if item[:11] == b"SHOTS      ")
+        return struct.unpack_from("<H", entry, 26)[0]
+
+    def fill_directory(self):
+        entries = self.disk[self.data+self.shots()-2]
+        for i in range(3, 16):
+            name = f"KEEP{i:04d}TXT".encode()
+            entries[32*i:32*(i+1)] = store_record(bytearray(32), name, 0)
+
+    def check_images(self):
+        entries = [e for e in self.directory(self.shots()) if e[8:11] == b"BMP"]
+        names = [entry[:11] for entry in entries]
+        assert names == [b"SHOT0001BMP", b"SHOT0002BMP"], names
+        assert len(self.images) == 3  # One rejected write between the two saved images.
+        for entry, (pixels, native) in zip(entries, (self.images[0], self.images[2])):
+            cluster = struct.unpack_from("<H", entry, 26)[0]
+            size = struct.unpack_from("<I", entry, 28)[0]
+            bmp = b"".join(self.chain(cluster))[:size]
+            width, height = (854, 480) if native else (480, 854)
+            assert bmp[:2] == b"BM" and size == 66+2*width*height
+            assert struct.unpack_from("<I4xIIiiHHI", bmp, 2) == (size, 66, 40, width, -height, 1, 16, 3)
+            assert struct.unpack_from("<3I", bmp, 54) == (0xf800, 0x07e0, 0x001f)
+            if native:
+                assert bmp[66:] == pixels
+            else:
+                words = memoryview(pixels).cast("H")
+                expected = bytearray()
+                for y in range(height):
+                    expected.extend(struct.pack("<480H", *words[y::854][::-1]))
+                assert bmp[66:] == expected
+        for lba in (BOOT+1, BOOT+7):
+            assert struct.unpack_from("<II", self.disk[lba], 488) == (0xffffffff, 0xffffffff)
 
 
 def keys(sequence):
@@ -516,6 +615,13 @@ def main(nm, boot):
         fps_overlay(False), (160, 649), pen_footnote(0xf420), None,
     ])
     run(nm, boot, scenario=reboot, fast_ram=True)
+    capture_disk = sd_disk(pack, screenshots=True)
+    capture = Screenshots(capture_disk, [
+        None, *keys("M"), lambda trial: trial.fill_directory(),
+        *keys("H"), lambda trial: setattr(trial, "fail_write", True), *keys("MM"),
+    ])
+    run(nm, boot, scenario=capture, fast_ram=True, check_alignment=True, lcd_pipeline=True)
+    capture.check_images()
     scroll = MenuTrial(sd_disk(pack, extra=16), [
         None, waiting_for_selection,
         (444, 175), (260, 645), scrolled_to(9), None,
@@ -611,7 +717,7 @@ def main(nm, boot):
     assert settings[12] == 1 and settings[13] == 1, settings[:14]
     assert settings[26:28] == bytes([8, 9]), settings[26:28]
     assert calibration.tone_tests == [(1, 9, calibration.writes)], calibration.tone_tests
-    print("ARM926 menu, pen/FPS diagnostics, thumbnails, ROM fallback, remapping, "
+    print("ARM926 menu, pen/FPS diagnostics, screenshots, thumbnails, ROM fallback, remapping, "
           "calibration, audio test and SD persistence: OK")
 
 
