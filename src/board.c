@@ -66,6 +66,7 @@ void ram_cache_enable(void)
         sections[i] = (i << 20) | ACCESS_RW | SECTION | (cache ? WRITE_BACK : 0);
     }
 
+    /* A taken branch flushes the ARM926 prefetch queue after changing SCTLR. */
     __asm__ volatile(
         "mcr p15, 0, %[zero], c7, c10, 4\n\t"
         "mcr p15, 0, %[zero], c7, c6, 0\n\t"
@@ -74,7 +75,9 @@ void ram_cache_enable(void)
         "mcr p15, 0, %[table], c2, c0, 0\n\t"
         "mcr p15, 0, %[domain], c3, c0, 0\n\t"
         "mcr p15, 0, %[control], c1, c0, 0\n\t"
-        "mcr p15, 0, %[zero], c7, c5, 4"
+        "b 1f\n\t"
+        "nop\n"
+        "1:"
         :: [zero] "r"(0), [table] "r"(sections), [domain] "r"(1),
            [control] "r"(control | 5u) : "memory");
 }

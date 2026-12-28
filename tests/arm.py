@@ -83,17 +83,25 @@ def check_audio_timing(cpu, addresses):
 
 
 def run(nm, boot=None, mode="demo", model=5, force_full=False, lcd_fault=False,
-        pal=False, scenario=None, slow_input=False, check_alignment=False, fast_ram=False):
+        pal=False, scenario=None, slow_input=False, check_alignment=False, fast_ram=False,
+        lcd_pipeline=False):
     image = Path("build/brain.zImage").read_bytes()
     assert struct.unpack_from("<III", image, 36) == (0x016f2818, BASE, BASE+len(image))
-    addresses = {}
-    for line in subprocess.check_output([nm, "build/brain.elf"], text=True).splitlines():
+    addresses, sizes = {}, {}
+    for line in subprocess.check_output([nm, "-S", "build/brain.elf"], text=True).splitlines():
         fields = line.split()
-        if len(fields) == 3:
-            addresses[fields[2]] = int(fields[0], 16)
+        if len(fields) in (3, 4):
+            addresses[fields[-1]] = int(fields[0], 16)
+        if len(fields) == 4:
+            sizes[fields[-1]] = int(fields[1], 16)
     foreign = {"ym2612", "YM2612Init_", "OPLL_new", "OPLL_setRate", "OPLL_reset",
                "PicoSyncZ80", "PicoPortUpdate", "PicoFrameFull", "PicoFrameMS"}
     assert not foreign.intersection(addresses), foreign.intersection(addresses)
+    if fast_ram:
+        start = addresses["ram_cache_enable"] - BASE
+        transition = image[start:start+sizes["ram_cache_enable"]]
+        # Unicorn accepts this CP15 encoding, which is absent on ARM926.
+        assert all(op & 0x0fff0fff != 0x0e070f95 for op, in struct.iter_unpack("<I", transition))
 
     dt = device_tree(model, boot)
     story = Path("build/DEMO.BIN").read_bytes()
@@ -148,6 +156,9 @@ def run(nm, boot=None, mode="demo", model=5, force_full=False, lcd_fault=False,
     lcd_windows = []
     boot_modes = []
     totals = {"video": 0, "ui": 0}
+    video_buffers = {addresses["video_pixels"], addresses["video_pixels"] + TV_WINDOW[2]*TV_WINDOW[3]*2}
+    dma = None
+    packed_while_busy = False
     window = {}
     command = 0
     params = []
@@ -176,10 +187,15 @@ def run(nm, boot=None, mode="demo", model=5, force_full=False, lcd_fault=False,
         return key_x, red, touch
 
     def read(_cpu, _kind, address, _size, _value, _data):
-        nonlocal elapsed
+        nonlocal elapsed, dma
         if address == TIMER:
             elapsed += 37
             setreg(TIMER, elapsed)
+            if dma and elapsed >= dma[0]:
+                _, base, snapshot = dma
+                assert cpu.mem_read(base, len(snapshot)) == snapshot
+                setreg(LCD, reg(LCD) & ~1)
+                dma = None
         elif address == PIN + 0x920:
             setreg(address, reg(PIN + 0x720) & reg(PIN + 0xb20) & (1 << 21))
         elif address == PIN + 0x940:
@@ -195,7 +211,7 @@ def run(nm, boot=None, mode="demo", model=5, force_full=False, lcd_fault=False,
             setreg(address, int(input_state()[2] is not None))
 
     def write(_cpu, _kind, address, _size, value, _data):
-        nonlocal command, params
+        nonlocal command, params, dma
         if PIN <= address < PIN+0xc00 or ADC <= address < ADC+0x150 or LCD <= address < LCD+0x70:
             if address & 15 in (4, 8):
                 alias_base = address & ~15
@@ -213,6 +229,7 @@ def run(nm, boot=None, mode="demo", model=5, force_full=False, lcd_fault=False,
                 setreg(ADC+0x10, reg(ADC+0x10) | 64)
 
         if address == LCD + 4 and value & 1:
+            assert dma is None, "new LCD transfer while the previous DMA owns its buffer"
             setreg(LCD, reg(LCD) & ~1)
             width, height = reg(LCD+0x30) & 0xffff, reg(LCD+0x30) >> 16
             pointer = reg(LCD+0x40)
@@ -235,7 +252,10 @@ def run(nm, boot=None, mode="demo", model=5, force_full=False, lcd_fault=False,
             assert addresses["dma_section_start"] <= pointer
             assert pointer + len(raw) <= addresses["dma_section_end"]
             if region == TV_WINDOW:
-                assert pointer == addresses["lcd_pixels"]
+                assert pointer in video_buffers
+                if lcd_pipeline:
+                    setreg(LCD, reg(LCD) | 1)
+                    dma = (elapsed + 26000, pointer, raw)
             for y in range(height):
                 start = ((top+y)*W+left)*2
                 panel[start:start+width*2] = raw[y*width*2:(y+1)*width*2]
@@ -301,6 +321,15 @@ def run(nm, boot=None, mode="demo", model=5, force_full=False, lcd_fault=False,
 
     cpu.hook_add(UC_HOOK_MEM_READ, read, begin=0x80000000, end=0x800fffff)
     cpu.hook_add(UC_HOOK_MEM_WRITE, write, begin=0x80000000, end=0x800fffff)
+    if lcd_pipeline:
+        def pack_started(_cpu, _kind, address, _size, _value, _data):
+            nonlocal packed_while_busy
+            if dma:
+                assert address != dma[1], "CPU wrote into the current LCD buffer"
+                packed_while_busy = True
+
+        for base in video_buffers:
+            cpu.hook_add(UC_HOOK_MEM_WRITE, pack_started, begin=base, end=base+3)
     cpu.hook_add(UC_HOOK_CODE, receive_pcm, begin=addresses["audio_push"], end=addresses["audio_push"])
     cpu.hook_add(UC_HOOK_CODE, launch_mode, begin=addresses["view_background"], end=addresses["view_background"])
     if slow_input:
@@ -316,6 +345,7 @@ def run(nm, boot=None, mode="demo", model=5, force_full=False, lcd_fault=False,
         for address, cached in ((BASE, True), (0x42800000, True), (PACK, True),
                                 (addresses["framebuffer"], False),
                                 (addresses["lcd_pixels"], False),
+                                *((base, False) for base in video_buffers),
                                 (addresses["descriptors"], False),
                                 (addresses["playback"], False), (LCD, False)):
             index = address >> 20
@@ -335,6 +365,8 @@ def run(nm, boot=None, mode="demo", model=5, force_full=False, lcd_fault=False,
         assert not frames
         return
     assert len(frames) == count, len(frames)
+    if lcd_pipeline:
+        assert packed_while_busy, "no next frame was prepared during an LCD transfer"
     if slow_input:
         # A physical button tap during one slow frame reaches the next
         # frame once. A tap where RED used to be has no game action.
@@ -384,6 +416,7 @@ if __name__ == "__main__":
     run(nm, boot, mode="story", force_full=True)
     run(nm, boot, mode="story", lcd_fault=True)
     run(nm, boot, mode="story", lcd_fault="stuck")
+    run(nm, boot, mode="story", fast_ram=True, lcd_pipeline=True)
     run(nm, boot, mode="story", slow_input="key")
     run(nm, boot, mode="story", slow_input="pen")
     run(nm, boot, mode="empty", model=4)

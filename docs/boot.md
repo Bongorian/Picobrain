@@ -93,7 +93,9 @@ ARM命令数から48 MIPS相当の時刻を進めるモデルで、VJ Machineの
 
 ### v0.6.0のRAMキャッシュと音声タイミング
 
-v0.6.0の `uEnv.txt` で `fastmem=1` にすると、CPUが使うRAMにARM926のデータキャッシュを有効にできます。LCDと音声のDMA領域はキャッシュ対象から外しています。従来の `uEnv.txt` ではキャッシュなしで起動します。実機検証前のため初期値は `fastmem=0` です。[ARM926EJ-Sの技術資料](https://documentation-service.arm.com/static/5e8e3d1088295d1e18d3a9b2)
+v0.6.0以降の `uEnv.txt` で `fastmem=1` にすると、CPUが使うRAMにARM926のデータキャッシュを有効にできます。LCDと音声のDMA領域はキャッシュ対象から外しています。従来の `uEnv.txt` ではキャッシュなしで起動します。初期値は `fastmem=0` です。[ARM926EJ-Sの技術資料](https://documentation-service.arm.com/static/5e8e3d1088295d1e18d3a9b2)
+
+キャッシュ切り替えの前にスプラッシュのLCD転送が完了するのを待ちます。ARM926EJ-Sのシステム制御レジスターを変更した後は、分岐で命令フェッチを切り替えます。v0.6.2で実機が止まった切り替え経路に、このコアの命令表にないCP15操作がありました。 [ARM926EJ-S Technical Reference Manualのキャッシュ操作とMMUの有効化](https://documentation-service.arm.com/static/5e8e3d1088295d1e18d3a9b2)
 
 VJ Machineのページ0を原寸表示し、32 KiBのデータキャッシュとメモリ待ち時間を仮定した負荷モデルで比較しました。LCDへの転送は約23回毎秒からPALの約50回毎秒になり、内容が変わった映像は約25枚毎秒でした。実機の表示速度は未計測です。[i.MX28データシート](https://www.nxp.com/docs/en/data-sheet/IMX28CEC.pdf#page=2)
 
@@ -135,6 +137,8 @@ v0.6.1と同じVJ Machine ROMのページ0を、PAL・部分更新・`fastmem=0`
 VJの7場面で比較した154フレームと、400種類のタイル列の出力は変更前と一致しました。NTSCとPALの両方で、診断ROMのPSG・ADPCM出力は全4種類のフィルターで一致し、v0.6.1のステートから復元した後のPCMも一致しました。PW-SH5実機での表示速度は未計測です。
 
 ## PW-SH5の周辺機器
+
+部分更新のゲーム映像には、交互に使う2つのDMAバッファーを用意しています。LCDが片方を転送している間に、CPUはもう片方へ次の映像を縦画面の並びに変換します。LCDの完了を確認してから次のバッファーを渡します。ペンを動かしたときは、カーソルの消去と描画を同じ全画面転送に含めます。
 
 キー行列は入力行と出力列を区別して読みます。SDの電源制御と共用する列は、切り替えの前後でSDのMBRが一致し、ピンが低レベルへ戻ることを確認できた場合に使います。SDの転送はピンを戻してから実行します。[binar-yのSD・キー走査](https://github.com/Bongorian/binar-y/blob/e4b7bac8710a6005b192d0810872301b653724ae/src/sd.c)
 

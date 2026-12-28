@@ -22,7 +22,7 @@ struct Launch bootstrap(struct Story *story)
     const uint32_t story_size = story_info[0], demo_size = versioned ? demo_info[0] : 0;
     struct Launch launch = {.full_refresh = !versioned || story_info[2] == 1};
 
-    if (fast_ram) ram_cache_enable();
+    if (fast_ram && wait_clear(LCDIF, 1, 100000)) ram_cache_enable();
 
     if (start_pack(story, STORY_ADDR, story_size))
         launch.mode = LAUNCH_STORY;
