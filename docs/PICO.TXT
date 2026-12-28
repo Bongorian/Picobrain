@@ -1,4 +1,4 @@
-Picobrain — SHARP Brain PW-SH5用 セガ・ピコ エミュレーター
+Picobrain v1.0.0 — SHARP Brain PW-SH5用 セガ・ピコ エミュレーター
 https://github.com/Bongorian/Picobrain
 
 起動

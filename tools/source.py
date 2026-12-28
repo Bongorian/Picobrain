@@ -7,6 +7,7 @@ from card import DEMO_FILES
 
 PORT = (
     "README.md", "Makefile", "uEnv.txt", "LICENSE", "NOTICE", "licenses/*.txt", "docs/*", "assets/*",
+    ".github/ISSUE_TEMPLATE/*.md",
     "patches/*", "src/*", "tools/*.c", "tools/*.py", "tools/*.sh", "tests/*.c", "tests/*.py",
     "demos/SGDK-LICENSE.txt", "demos/BUILD.md", "demos/tools/*.c",
     "demos/pico-*/Makefile", "demos/pico-*/README.md",

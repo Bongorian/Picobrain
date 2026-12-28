@@ -20,8 +20,8 @@ ROMはZIPから取り出して PICO に直接置きます。非圧縮ROMは最�
 従来の絵本付きPCO1パックも PICO に置いて選べます。
 ROMS/PICO/ がない旧カードでは、ROMS/ 直下を一覧に表示します。
 
-画像からPBKを作る手順は、GitHubのREADMEにあります。
-https://github.com/Bongorian/Picobrain
+画像からPBKを作る手順は、ROMと絵本のガイドにあります。
+https://github.com/Bongorian/Picobrain/blob/main/docs/cartridges.md
 
 Copy extracted BIN or PCO files to ROMS/PICO/. Give a companion PBK the same
 name as its ROM. Choose the cartridge in ROM LIBRARY after starting Picobrain.
