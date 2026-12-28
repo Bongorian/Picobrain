@@ -9,7 +9,7 @@
 [ダウンロード](https://github.com/Bongorian/Picobrain/releases) · [導入と更新](docs/install.md) · [操作ガイド](docs/controls.md) · [English quick start](docs/english.md)
 
 <p align="center">
-  <img src="docs/preview.png" width="225" alt="縦画面の上段にPico Spectrumの映像、中央に絵本、下段に青いPAD">
+  <img src="docs/preview.png" width="225" alt="縦画面の上段にPico Signal Relayの映像、中央に絵本、下段に青いPAD">
   <img src="docs/menu-state.png" width="225" alt="サムネイルとページ番号が並ぶセーブステート画面">
 </p>
 
