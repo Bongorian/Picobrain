@@ -16,6 +16,8 @@ static bool dma_on, codec_on, route_saved;
 static uint8_t saved_route[4];
 static bool feed_dma(void);
 static const char *audio_failure;
+static enum AudioRoute active_route;
+static unsigned active_level;
 
 /* BU26154 gain codes measured by the board reference. The final two
    speaker steps raise the analog level with the DAC below its reserved code. */
@@ -23,6 +25,17 @@ static const uint8_t speaker_gain[SPEAKER_MAX+1] = {
     0x6f, 0xa9, 0xaf, 0xb5, 0xbb, 0xc1, 0xc7, 0xcd, 0xd3, 0xd9,
     0xdf, 0xe5, 0xeb, 0xf1, 0xf6, 0xfa, 0xfe, 0xfe, 0xfe,
 };
+
+static unsigned dac_gain(enum AudioRoute route, unsigned level)
+{
+    if (route == AUDIO_SPEAKER) return speaker_gain[level];
+    return level == HEADPHONES_MAX ? 0xfe : 0x6f + 6*level;
+}
+
+static unsigned speaker_analog(unsigned level)
+{
+    return level > 16 ? 7 + (level-16) : 7;
+}
 
 static const struct RouteRegister {
     uint8_t bank, reg, mask, value;
@@ -319,8 +332,8 @@ bool audio_start(enum AudioRoute route, unsigned level)
     if (route != AUDIO_SPEAKER && route != AUDIO_HEADPHONES) return false;
     const bool speaker = route == AUDIO_SPEAKER;
     if (level > (speaker ? SPEAKER_MAX : HEADPHONES_MAX)) return false;
-    const int gain = speaker ? speaker_gain[level] : level == HEADPHONES_MAX ? 0xfe : 0x6f + 6*level;
-    const int analog = speaker && level > 16 ? 7 + (level-16) : 7;
+    const int gain = dac_gain(route, level);
+    const int analog = speaker_analog(level);
     audio_failure = "CODEC STOP FAILED";
     if (codec_on) {
         audio_stop();
@@ -377,11 +390,31 @@ bool audio_start(enum AudioRoute route, unsigned level)
         goto failure;
     int mute = codec_read(0x68);
     if (mute < 0 || (mute & 0x10) || !feed_dma()) goto failure;
+    active_route = route;
+    active_level = level;
     audio_failure = NULL;
     return true;
 failure:
     audio_stop();
     return false;
+}
+
+void audio_set_level(unsigned level)
+{
+    const bool speaker = active_route == AUDIO_SPEAKER;
+    if (!dma_on || level > (speaker ? SPEAKER_MAX : HEADPHONES_MAX) || level == active_level)
+        return;
+    const int gain = dac_gain(active_route, level);
+    const int analog = speaker_analog(level);
+    if ((speaker && analog != (int)speaker_analog(active_level) &&
+         (!codec_write(0x3a, analog) || codec_read(0x3a) != analog)) ||
+        (gain != (int)dac_gain(active_route, active_level) &&
+         (!codec_write(0x3e, gain) || codec_read(0x3e) != gain)) ||
+        !feed_dma()) {
+        audio_stop();
+        return;
+    }
+    active_level = level;
 }
 
 void audio_stop(void)

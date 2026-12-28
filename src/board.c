@@ -254,15 +254,16 @@ void keys_init(void)
 KeyMask keys_read(void)
 {
     uint8_t rows[7] = {0};
-    /* Physical key number plus one, indexed by output column and GPIO row. */
+    /* Physical key number plus one, indexed by output column and GPIO bit.
+       GPIO bit 5 is skipped, so matrix rows 5 and 6 use bits 6 and 7. */
     static const uint8_t key_at[7][8] = {
-        {0, 28, 31, 8, 5, 0, 0, 23},
-        {0, 18, 32, 26, 4, 0, 33, 6},
-        {0, 27, 12, 19, 2, 0, 34, 7},
-        {0, 16, 37, 1, 3, 0, 35, 15},
-        {0, 17, 13, 20, 10, 0, 36, 24},
-        {0, 29, 11, 21, 25, 0, 38, 0},
-        {0, 30, 14, 22, 0, 0, 0, 9}
+        {SCAN_PAGE_FIRST+1, 28, 31, 8, 5, 0, SCAN_HOME+1, 23},
+        {SCAN_PAGE_FIRST+7, 18, 32, 26, 4, 0, 33, 6},
+        {SCAN_PAGE_FIRST+6, 27, 12, 19, 2, 0, 34, 7},
+        {SCAN_PAGE_FIRST+5, 16, 37, 1, 3, 0, 35, 15},
+        {SCAN_PAGE_FIRST+4, 17, 13, 20, 10, 0, 36, SCAN_VOLUME_UP+1},
+        {SCAN_PAGE_FIRST+3, 29, 11, 21, 25, 0, 38, SCAN_VOLUME_DOWN+1},
+        {SCAN_PAGE_FIRST+2, 30, 14, 22, 24, 0, 0, 9}
     };
     const bool shared = sd_key_column_enabled();
     unsigned outputs = 0x1f0000;
@@ -279,7 +280,7 @@ KeyMask keys_read(void)
         unsigned low = MMIO(GPIO_IN(4));
         SET(GPIO_OUT(bank)) = mask;
         wait_us(col == SD_KEY_COLUMN ? 100 : 32);
-        rows[col] = MMIO(GPIO_IN(4)) & ~low;
+        rows[col] = MMIO(GPIO_IN(4)) & ~low & 0xdf;
         if (col == SD_KEY_COLUMN) shared_high = MMIO(GPIO_IN(2)) & SD_POWER_PIN;
         CLEAR(GPIO_OUT(bank)) = mask;
         SET(GPIO_OE(2)) = outputs;

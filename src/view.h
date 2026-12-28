@@ -5,6 +5,7 @@
 
 enum { TV_X = 40, TV_Y = 12, TV_W = 400, TV_H = 300, CURSOR_RADIUS = 12 };
 enum { CURSOR_SIDE = 2 * CURSOR_RADIUS + 1 };
+enum { LANDSCAPE_BUFFER_PIXELS = (2 * VIDEO_W + 2) * (2 * VIDEO_H) };
 
 struct Cursor {
     struct Rect area;
@@ -31,6 +32,10 @@ struct Rect view_native_area(const struct Video *v);
 void view_video_native(uint16_t *out, const struct Video *v);
 void view_video_scaled(uint16_t *out, unsigned stride, const struct Video *source,
                        enum DisplayMode mode);
+struct Rect view_landscape_area(const struct Video *source);
+void view_landscape_background(uint16_t *fb);
+void view_landscape_video(uint16_t *fb, const struct Video *source, struct Rect area);
+struct Rect view_landscape_packed(uint16_t *pixels, const struct Video *source, struct Rect area);
 struct Rect view_cursor_clear(uint16_t *fb, struct Cursor *cursor);
 void view_cursor_draw(uint16_t *fb, struct Cursor *cursor, struct Point p, enum Surface surface);
-void view_audio(uint16_t *fb, bool audible);
+void view_audio(uint16_t *fb, bool audible, unsigned level);

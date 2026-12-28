@@ -12,7 +12,7 @@ enum {
 const struct Rect view_screen = {0, 0, PORTRAIT_W, PORTRAIT_H};
 const struct Rect view_tv = {TV_X, TV_Y, TV_W, TV_H};
 const struct Rect view_spread = {BOOK_X-2, 316, BOOK_W+4, BOOK_Y+BOOK_H+4-316};
-const struct Rect view_sound = {338, 594, 128, 19};
+const struct Rect view_sound = {274, 594, 192, 19};
 struct ColorRun { uint16_t length, color; };
 extern const struct ColorRun boot_mark[], menu_mark[];
 
@@ -170,7 +170,6 @@ void view_background(uint16_t *fb, enum LaunchMode mode)
     box(fb, PAD_X-2, 590, PAD_W+4, PAD_Y-590, NAVY);
     box(fb, PAD_X+5, 597, 3, 14, ORANGE);
     label(fb, PAD_X+15, 597, "PEN TABLET", WHITE, 2);
-    view_audio(fb, false);
     if (mode == LAUNCH_RECOVERY || mode == LAUNCH_DEMO)
         label(fb, 166, 600, mode == LAUNCH_RECOVERY ? "STORY ERROR / DEMO" : "DEMO",
               mode == LAUNCH_RECOVERY ? ORANGE : GUTTER, 1);
@@ -399,6 +398,50 @@ void view_video(uint16_t *out, unsigned stride, const struct Video *v)
     view_video_scaled(out, stride, v, DISPLAY_FIT);
 }
 
+struct Rect view_landscape_area(const struct Video *v)
+{
+    const unsigned w = 2*v->w, h = 2*v->h;
+    return (struct Rect){(LCD_W-w)/2, (LCD_H-h)/2, w, h};
+}
+
+void view_landscape_background(uint16_t *fb)
+{
+    fill_pixels(fb, LCD_W*LCD_H, YELLOW);
+}
+
+static void landscape_scale(uint16_t *dest, unsigned stride, const struct Video *v,
+                            unsigned left_border, unsigned right_border)
+{
+    const unsigned row_width = 2*v->w + left_border + right_border;
+    for (unsigned y = 0; y < v->h; ++y) {
+        const uint16_t *source = v->pixels[v->y+y] + v->x;
+        if (left_border) dest[0] = dest[stride] = YELLOW;
+        uint16_t *row = dest + left_border;
+        uint16_t *second = row + stride;
+        for (unsigned x = 0; x < v->w; ++x) {
+            const uint16_t color = source[x];
+            row[2*x] = row[2*x+1] = color;
+            second[2*x] = second[2*x+1] = color;
+        }
+        if (right_border) dest[row_width-1] = dest[stride+row_width-1] = YELLOW;
+        dest += 2*stride;
+    }
+}
+
+void view_landscape_video(uint16_t *fb, const struct Video *v, struct Rect area)
+{
+    landscape_scale(fb + area.y*LCD_W + area.x, LCD_W, v, 0, 0);
+}
+
+struct Rect view_landscape_packed(uint16_t *pixels, const struct Video *v, struct Rect area)
+{
+    const unsigned border = area.x & 1;
+    const unsigned stride = area.w + 2*border;
+    landscape_scale(pixels, stride, v, border, border);
+    /* The LCD API takes its window in the app's portrait coordinate space. */
+    return (struct Rect){LCD_H-area.y-area.h, area.x-border, area.h, stride};
+}
+
 void view_calibration(uint16_t *fb, unsigned step, const char *status)
 {
     static const struct Point targets[] = {{CAL_LEFT, CAL_TOP}, {CAL_RIGHT, CAL_TOP},
@@ -465,9 +508,13 @@ void view_menu(uint16_t *fb, const struct MenuView *menu)
     }
 }
 
-void view_audio(uint16_t *fb, bool audible)
+void view_audio(uint16_t *fb, bool audible, unsigned level)
 {
     box(fb, view_sound.x, view_sound.y, view_sound.w, view_sound.h, NAVY);
+    char volume[] = "VOL 00";
+    volume[4] += level/10;
+    volume[5] += level%10;
+    label(fb, 274, 597, volume, PAPER, 2);
     box(fb, 347, 601, 6, 6, audible ? GREEN : GRID);
     label(fb, 358, 597, audible ? "SOUND ON" : "SOUND OFF", WHITE, 2);
 }

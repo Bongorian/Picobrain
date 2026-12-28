@@ -133,6 +133,14 @@ struct Rect rect_union(struct Rect a, struct Rect b)
     const unsigned bottom = a.y + a.h > b.y + b.h ? a.y + a.h : b.y + b.h;
     return (struct Rect){x, y, right-x, bottom-y};
 }
+
+KeyMask portrait_keys(KeyMask keys)
+{
+    return (keys & ~UINT64_C(15)) | ((keys & KEY_UP) << 3) |
+           ((keys & KEY_RIGHT) >> 2) | ((keys & KEY_DOWN) << 1) |
+           ((keys & KEY_LEFT) >> 2);
+}
+
 static enum Surface hit(struct Point p)
 {
     if (p.x >= BOOK_X && p.x < BOOK_X + BOOK_W &&
@@ -155,18 +163,38 @@ struct Pen story_pen(struct Contact *contact, struct Touch touch)
     if (contact->surface == SURFACE_NONE || surface != contact->surface)
         return (struct Pen){0};
 
-    const bool book = contact->surface == SURFACE_BOOK;
-    unsigned x = touch.pos.x - (book ? BOOK_X : PAD_X);
-    unsigned y = touch.pos.y - (book ? BOOK_Y : PAD_Y);
+    if (surface == SURFACE_BOOK) {
+        return (struct Pen){
+            0x03c + (touch.pos.x-BOOK_X) * (0x17c-0x03c) / (BOOK_W-1),
+            0x2f8 + (touch.pos.y-BOOK_Y) * (0x3f3-0x2f8) / (BOOK_H-1),
+            true,
+        };
+    }
     return (struct Pen){
-        0x03c + x * (0x17c - 0x03c) / ((book ? BOOK_W : PAD_W) - 1),
-        (book ? 0x2f8 : 0x1fc) + y * (book ? 223 : 0x2f7 - 0x1fc) / ((book ? BOOK_H : PAD_H) - 1),
+        0x03c + (touch.pos.x-PAD_X) * (0x17c-0x03c) / (PAD_W-1),
+        0x1fc + (touch.pos.y-PAD_Y) * (0x2f7-0x1fc) / (PAD_H-1),
         true,
     };
 }
 
-unsigned page_move(unsigned page, unsigned presses)
+struct Touch touch_on_landscape_pad(struct Touch touch, struct Rect native_video)
 {
+    const unsigned x = touch.pos.y, y = LCD_H-1-touch.pos.x;
+    touch.pos = (struct Point){0};
+    if (native_video.w > 1 && native_video.h > 1 &&
+        x >= native_video.x && x-native_video.x < native_video.w &&
+        y >= native_video.y && y-native_video.y < native_video.h) {
+        touch.pos.x = PAD_X + (x-native_video.x)*(PAD_W-1)/(native_video.w-1);
+        touch.pos.y = PAD_Y + (y-native_video.y)*(PAD_H-1)/(native_video.h-1);
+    }
+    return touch;
+}
+
+unsigned page_move(unsigned page, unsigned presses, KeyMask physical)
+{
+    const unsigned jump = (physical >> SCAN_PAGE_FIRST) & ((1u << STORY_PAGES)-1);
+    if (jump && !(jump & (jump-1))) return __builtin_ctz(jump);
+    if (jump) return page;
     unsigned turn = presses & (KEY_PREV | KEY_NEXT);
     if (turn == KEY_PREV && page > 0) return page - 1;
     if (turn == KEY_NEXT && page + 1 < STORY_PAGES) return page + 1;

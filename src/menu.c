@@ -9,7 +9,7 @@ static const uint8_t max_level[AUDIO_ROUTES] = {SPEAKER_MAX, HEADPHONES_MAX};
 static const char *const physical_names[PHYSICAL_KEYS] = {
     "UP", "DOWN", "LEFT", "RIGHT", "ENTER", "Z", "X", "BACKSPACE", "ONSEI", "BACK",
     "F", "J", "G", "D", "C", "U", "Y", "O",
-    "M", "N", "B", "V", "SHIFT", "PAGE UP", "SPACE", "MINUS",
+    "M", "N", "B", "V", "SHIFT", "SYMBOL", "SPACE", "MINUS",
     "I", "P", "T", "R", "L", "K", "Q", "W", "E", "A", "H", "S"
 };
 static const char *const main_items[] = {
@@ -68,9 +68,31 @@ void menu_init(struct Menu *menu)
 
 static void settings_changed(struct Menu *menu)
 {
-    menu->status = !storage_ready() ? "APPLIED FOR THIS SESSION" :
-        storage_save(0, 0, 0, &menu->settings, sizeof menu->settings) ?
-        "SETTINGS SAVED" : "APPLIED / SD WRITE FAILED";
+    if (!storage_ready()) {
+        menu->volume_pending = false;
+        menu->status = "APPLIED FOR THIS SESSION";
+    } else if (storage_save(0, 0, 0, &menu->settings, sizeof menu->settings)) {
+        menu->volume_pending = false;
+        menu->status = "SETTINGS SAVED";
+    } else {
+        menu->status = "APPLIED / SD WRITE FAILED";
+    }
+}
+
+bool menu_change_volume(struct Menu *menu, int delta)
+{
+    const unsigned route = menu->settings.route;
+    uint8_t *level = &menu->settings.level[route];
+    const int next = *level + delta;
+    if (!delta || next < 0 || next > max_level[route]) return false;
+    *level = next;
+    menu->volume_pending = true;
+    return true;
+}
+
+void menu_commit_volume(struct Menu *menu)
+{
+    if (menu->volume_pending) settings_changed(menu);
 }
 
 void menu_open(struct Menu *menu, bool running, bool touch_down)
@@ -84,12 +106,15 @@ void menu_open(struct Menu *menu, bool running, bool touch_down)
     menu->status = NULL;
 }
 
-unsigned game_keys(const struct Settings *settings, KeyMask physical)
+unsigned game_keys(const struct Settings *settings, KeyMask physical, bool portrait)
 {
     if (!physical) return 0;
     unsigned keys = 0;
     for (unsigned i = 0; i < GAME_KEYS; ++i)
         keys |= ((physical >> settings->binding[i]) & 1u) << i;
+    if (portrait && settings->binding[0] == 0 && settings->binding[1] == 1 &&
+        settings->binding[2] == 2 && settings->binding[3] == 3)
+        keys = portrait_keys(keys);
     return keys;
 }
 
@@ -250,9 +275,11 @@ enum MenuAction menu_input(struct Menu *menu, KeyMask presses, struct Touch touc
         return MENU_STAY;
     }
     if (menu->waiting) {
+        presses &= (UINT64_C(1) << PHYSICAL_KEYS)-1;
         if (presses) rebind(menu, __builtin_ctzll(presses));
         return MENU_STAY;
     }
+    presses = portrait_keys(presses);
 
     if (menu->screen == MENU_TOUCH) {
         if (tap) {
@@ -308,17 +335,16 @@ enum MenuAction menu_input(struct Menu *menu, KeyMask presses, struct Touch touc
     } else {
         menu->first = menu->selected / MENU_ROWS * MENU_ROWS;
     }
+    if (menu->screen == MENU_AUDIO && (presses & (KEY_VOLUME_DOWN | KEY_VOLUME_UP))) {
+        if (menu_change_volume(menu, !!(presses & KEY_VOLUME_UP) - !!(presses & KEY_VOLUME_DOWN)))
+            menu_commit_volume(menu);
+        return MENU_STAY;
+    }
     if (menu->screen == MENU_AUDIO && menu->selected == AUDIO_VOLUME_ROW) {
-        const unsigned route = menu->settings.route;
-        uint8_t *level = &menu->settings.level[route];
         bool down = (presses & KEY_LEFT) || (tap && choose && touch.pos.x < PORTRAIT_W/2);
         bool up = (presses & KEY_RIGHT) || (choose && !down);
-        if (down && *level) {
-            --*level;
-            settings_changed(menu);
-        } else if (up && *level < max_level[route]) {
-            ++*level;
-            settings_changed(menu);
+        if (menu_change_volume(menu, (int)up-(int)down)) {
+            menu_commit_volume(menu);
         } else if (!menu->status) {
             menu->status = "LEFT / RIGHT TO ADJUST";
         }

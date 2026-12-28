@@ -19,6 +19,12 @@ enum Key {
 
 enum { GAME_KEYS = 9, PHYSICAL_KEYS = 38 };
 typedef uint64_t KeyMask;
+enum SystemKey {
+    SCAN_VOLUME_DOWN = PHYSICAL_KEYS, SCAN_VOLUME_UP, SCAN_HOME, SCAN_PAGE_FIRST,
+};
+#define KEY_VOLUME_DOWN (UINT64_C(1) << SCAN_VOLUME_DOWN)
+#define KEY_VOLUME_UP (UINT64_C(1) << SCAN_VOLUME_UP)
+#define KEY_HOME (UINT64_C(1) << SCAN_HOME)
 
 struct Point { unsigned x, y; };
 struct Rect { unsigned x, y, w, h; };
@@ -45,5 +51,7 @@ bool calibration_valid(const struct Calibration *calibration);
 struct Point calibrated_touch(const struct Calibration *calibration, unsigned rx, unsigned ry);
 size_t landscape_index(unsigned x, unsigned y);
 struct Rect rect_union(struct Rect a, struct Rect b);
+KeyMask portrait_keys(KeyMask keys);
 struct Pen story_pen(struct Contact *contact, struct Touch touch);
-unsigned page_move(unsigned page, unsigned presses);
+struct Touch touch_on_landscape_pad(struct Touch touch, struct Rect native_video);
+unsigned page_move(unsigned page, unsigned presses, KeyMask physical);

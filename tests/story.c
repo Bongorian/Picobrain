@@ -6,7 +6,7 @@
 static uint16_t fb[LCD_W * LCD_H];
 static uint16_t input[BOOK_W * BOOK_H];
 static _Alignas(uint16_t) uint8_t book[BOOK_HEADER_SIZE + BOOK_PAGE_SIZE];
-static uint16_t packed[TV_W * TV_H];
+static uint16_t packed[LANDSCAPE_BUFFER_PIXELS];
 static struct Video source;
 
 static uint16_t pixel(unsigned x, unsigned y)
@@ -60,6 +60,9 @@ int main(void)
     struct Touch t = {.pos = {BOOK_X, BOOK_Y}, .down = true};
     struct Pen pen = story_pen(&contact, t);
     assert(pen.down && pen.x == 0x03c && pen.y == 0x2f8);
+    t.pos = (struct Point){BOOK_X+BOOK_W-1, BOOK_Y+BOOK_H-1};
+    pen = story_pen(&contact, t);
+    assert(pen.down && pen.x == 0x17c && pen.y == 0x3f3);
     t.pos.y = PAD_Y;
     assert(!story_pen(&contact, t).down);
     t.pos.y = BOOK_Y;
@@ -76,9 +79,15 @@ int main(void)
     const struct Point other = calibrated_touch(&cal, 550, 600);
     assert(other.x == CAL_RIGHT && other.y == CAL_TOP);
     assert(!calibration_valid(&(struct Calibration){0}));
-    assert(page_move(0, KEY_PREV) == 0 && page_move(1, KEY_PREV) == 0);
-    assert(page_move(0, KEY_NEXT) == 1 && page_move(6, KEY_NEXT) == 6);
-    assert(page_move(3, KEY_PREV | KEY_NEXT) == 3);
+    assert(page_move(0, KEY_PREV, 0) == 0 && page_move(1, KEY_PREV, 0) == 0);
+    assert(page_move(0, KEY_NEXT, 0) == 1 && page_move(6, KEY_NEXT, 0) == 6);
+    assert(page_move(3, KEY_PREV | KEY_NEXT, 0) == 3);
+    for (unsigned n = 0; n < STORY_PAGES; ++n)
+        assert(page_move(1, KEY_NEXT, UINT64_C(1) << (SCAN_PAGE_FIRST+n)) == n);
+    assert(page_move(3, KEY_NEXT, UINT64_C(3) << SCAN_PAGE_FIRST) == 3);
+    assert(portrait_keys(KEY_UP | KEY_HOME) == (KEY_RIGHT | KEY_HOME));
+    assert(portrait_keys(KEY_RIGHT) == KEY_DOWN && portrait_keys(KEY_DOWN) == KEY_LEFT);
+    assert(portrait_keys(KEY_LEFT) == KEY_UP);
 
     view_boot(fb);
     assert(pixel(0, 0) == 0xfe60 && pixel(479, 853) == 0xfe60);
@@ -139,5 +148,29 @@ int main(void)
             }
     }
     assert(pixel(TV_X, TV_Y) == 0x08a8);
+    source.h = 224;
+    const struct Rect area = view_landscape_area(&source);
+    assert(area.x == 171 && area.y == 16 && area.w == 512 && area.h == 448);
+    const struct Rect window = view_landscape_packed(packed, &source, area);
+    assert(window.x == 16 && window.y == 170 && window.w == 448 && window.h == 514);
+    assert(packed[0] == 0xfe60 && packed[513] == 0xfe60);
+    view_landscape_background(fb);
+    view_landscape_video(fb, &source, area);
+    for (unsigned y = 0; y < area.h; ++y)
+        for (unsigned x = 0; x < area.w; ++x) {
+            const uint16_t expected = source.pixels[source.y+y/2][source.x+x/2];
+            assert(packed[y*window.h+x+1] == expected);
+            assert(fb[(area.y+y)*LCD_W+area.x+x] == expected);
+        }
+    assert(fb[0] == 0xfe60 && fb[area.y*LCD_W+area.x-1] == 0xfe60);
+    t = (struct Touch){.pos = {LCD_H-1-area.y, area.x}, .down = true};
+    t = touch_on_landscape_pad(t, area);
+    assert(t.down && t.pos.x == PAD_X && t.pos.y == PAD_Y);
+    t = (struct Touch){.pos = {LCD_H-area.y-area.h, area.x+area.w-1}, .down = true};
+    t = touch_on_landscape_pad(t, area);
+    assert(t.down && t.pos.x == PAD_X+PAD_W-1 && t.pos.y == PAD_Y+PAD_H-1);
+    t = (struct Touch){.pos = {LCD_H-1-area.y, area.x-1}, .down = true};
+    t = touch_on_landscape_pad(t, area);
+    assert(t.down && t.pos.x == 0 && t.pos.y == 0);
     puts("Story pack, rotated video, pen surfaces and page keys: OK");
 }

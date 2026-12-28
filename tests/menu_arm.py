@@ -5,7 +5,10 @@ import sys
 from zlib import crc32
 
 from unicorn import UC_HOOK_CODE, UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE
-from unicorn.arm_const import UC_ARM_REG_LR, UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2
+from unicorn.arm_const import (
+    UC_ARM_REG_LR, UC_ARM_REG_PC, UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2,
+    UC_ARM_REG_R3, UC_ARM_REG_SP,
+)
 
 from arm import PIN, TV_WINDOW, portrait, picture, run
 
@@ -16,8 +19,10 @@ SSP = 0x80012000
 RUN, PRESENT, EMPTY = 1 << 29, 1 << 29, 1 << 5
 DATA, STATUS, R1 = SSP+0x90, SSP+0x100, SSP+0xa0
 BOOT, SAVE = 2048, 133120
-KEYS = {"U": (3, 3), "D": (2, 4), "L": (3, 4), "R": (1, 4),
-        "E": (0, 4), "B": (4, 4), "X": (2, 6), "C": (3, 6), "T": (5, 1)}
+KEYS = {"U": (3, 4), "D": (1, 4), "L": (2, 4), "R": (3, 3),
+        "E": (0, 4), "B": (4, 4), "X": (2, 6), "C": (3, 6), "T": (5, 1),
+        "H": (0, 5), "+": (4, 6), "-": (5, 6), "A": (6, 6)}
+KEYS.update({str(n): (col, 0) for n, col in enumerate((0, 6, 5, 4, 3, 2, 1))})
 ZERO = bytes(512)
 
 
@@ -291,6 +296,50 @@ class MenuTrial:
         assert self.frames > 5, self.frames
 
 
+class LiveControls(MenuTrial):
+    def __init__(self, disk, script):
+        super().__init__(disk, script)
+        self.stream = False
+        self.started = []
+        self.gains = []
+        self.directions = []
+        self.pen = []
+
+    def attach(self, *args):
+        super().attach(*args)
+        for name in ("audio_start", "audio_stop", "audio_active", "audio_set_level"):
+            self.hook(name, getattr(self, name))
+
+    def return_from_audio(self, result):
+        self.cpu.reg_write(UC_ARM_REG_R0, result)
+        self.cpu.reg_write(UC_ARM_REG_PC, self.cpu.reg_read(UC_ARM_REG_LR))
+
+    def audio_start(self, cpu, *_):
+        self.started.append(cpu.reg_read(UC_ARM_REG_R1))
+        self.stream = True
+        self.return_from_audio(True)
+
+    def audio_stop(self, _cpu, *_):
+        self.stream = False
+        self.return_from_audio(0)
+
+    def audio_active(self, _cpu, *_):
+        self.return_from_audio(self.stream)
+
+    def audio_set_level(self, cpu, *_):
+        assert self.stream and not self.writes
+        self.gains.append(cpu.reg_read(UC_ARM_REG_R0))
+        self.return_from_audio(0)
+
+    def frame(self, cpu, *_):
+        super().frame(cpu)
+        directions = cpu.reg_read(UC_ARM_REG_R0) & 15
+        if directions:
+            self.directions.append(directions)
+        if self.get(cpu.reg_read(UC_ARM_REG_SP)) & 1:
+            self.pen.append(cpu.reg_read(UC_ARM_REG_R3))
+
+
 def keys(sequence):
     return [event for key in sequence for event in (key, None)]
 
@@ -333,6 +382,33 @@ def scrolled_to(first):
     return check
 
 
+def direction(expected):
+    def check(trial):
+        assert trial.directions and set(trial.directions) == {expected}, trial.directions
+        trial.directions.clear()
+    return check
+
+
+def horizontal(trial):
+    assert trial.region == (106, 16, 642, 448), trial.region
+    assert portrait(trial.tv, 0, 0) == 0xfe60
+    # The video starts at native X=107 and remains centered despite DMA alignment.
+    assert portrait(trial.tv, 479-16, 106) == 0xfe60
+    assert portrait(trial.tv, 479-16, 107) != 0xfe60
+
+
+def live_volume(trial):
+    assert trial.started == [8] and trial.gains == [9, 8, 9], (trial.started, trial.gains)
+    assert trial.stream and not trial.writes
+
+
+def recorded_pen(low, high):
+    def check(trial):
+        assert trial.pen and all(low <= y <= high for y in trial.pen), trial.pen
+        trial.pen.clear()
+    return check
+
+
 
 def screen_in(region):
     def screen(trial):
@@ -348,6 +424,20 @@ full = screen_in((0, 0, 854, 480))
 
 def main(nm, boot):
     pack = Path("build/DEMO.BIN").read_bytes()
+    direct_pages = [action for number in (6, 0, 1, 3, 2, 4, 5)
+                    for action in (*keys(str(number)), page(number))]
+    live = LiveControls(sd_disk(pack), [
+        None, *keys("A+-+"), live_volume,
+        *direct_pages,
+        (124, 563), None, recorded_pen(0x3d8, 0x3f3),
+        (160, 649), None, recorded_pen(0x1fc, 0x2f7),
+        *keys("R"), direction(8),
+        *keys("H"), horizontal, *keys("R"), direction(1),
+        (240, 426), None, recorded_pen(0x1fc, 0x2f7),
+        *keys("H"), page(5), *keys("BB"), page(5),
+    ])
+    run(nm, boot, scenario=live, fast_ram=True, lcd_pipeline=True)
+    assert live.started == [8, 9] and live.stream and live.writes > 0
     scroll = MenuTrial(sd_disk(pack, extra=16), [
         None, waiting_for_selection,
         (444, 175), (260, 645), scrolled_to(9), None,

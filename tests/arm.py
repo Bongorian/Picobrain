@@ -82,6 +82,51 @@ def check_audio_timing(cpu, addresses):
     assert spans == [(addresses["samples"], length)] * 2, spans
 
 
+def check_live_gain(cpu, addresses):
+    state = {}
+    writes = []
+
+    def return_value(uc, value):
+        uc.reg_write(UC_ARM_REG_R0, value)
+        uc.reg_write(UC_ARM_REG_PC, uc.reg_read(UC_ARM_REG_LR))
+
+    def codec_write(uc, *_):
+        register, value = uc.reg_read(UC_ARM_REG_R0), uc.reg_read(UC_ARM_REG_R1)
+        state[register] = value
+        writes.append((register, value))
+        return_value(uc, 1)
+
+    def codec_read(uc, *_):
+        return_value(uc, state[uc.reg_read(UC_ARM_REG_R0)])
+
+    def feed(uc, *_):
+        return_value(uc, 1)
+
+    for name, callback in (("codec_write", codec_write), ("codec_read", codec_read), ("feed_dma", feed)):
+        cpu.hook_add(UC_HOOK_CODE, callback, begin=addresses[name], end=addresses[name])
+
+    def level(route, start_level, next_level, expected):
+        writes.clear()
+        cpu.mem_write(addresses["active_route"], bytes([route]))
+        cpu.mem_write(addresses["active_level"], struct.pack("<I", start_level))
+        cpu.mem_write(addresses["dma_on"], b"\1")
+        stack = addresses["stack_top"]
+        cpu.reg_write(UC_ARM_REG_SP, stack)
+        cpu.reg_write(UC_ARM_REG_LR, stack)
+        cpu.reg_write(UC_ARM_REG_R0, next_level)
+        cpu.emu_start(addresses["audio_set_level"], stack, count=5000)
+        assert cpu.reg_read(UC_ARM_REG_PC) == stack
+        assert writes == expected, writes
+        assert cpu.mem_read(addresses["dma_on"], 1) == b"\1"
+
+    level(0, 15, 16, [(0x3e, 0xfe)])
+    level(0, 16, 17, [(0x3a, 8)])
+    level(0, 17, 18, [(0x3a, 9)])
+    level(0, 18, 19, [])
+    level(1, 23, 24, [(0x3e, 0xfe)])
+    level(1, 24, 25, [])
+
+
 def run(nm, boot=None, mode="demo", model=5, force_full=False, lcd_fault=False,
         pal=False, scenario=None, slow_input=False, check_alignment=False, fast_ram=False,
         lcd_pipeline=False, autoboot=True):
@@ -254,9 +299,11 @@ def run(nm, boot=None, mode="demo", model=5, force_full=False, lcd_fault=False,
             assert pointer + len(raw) <= addresses["dma_section_end"]
             if region == TV_WINDOW:
                 assert pointer in video_buffers
-                if lcd_pipeline:
-                    setreg(LCD, reg(LCD) | 1)
-                    dma = (elapsed + 26000, pointer, raw)
+            elif region == (106, 16, 642, 448):
+                assert pointer == addresses["video_pixels"]
+            if lcd_pipeline and region in (TV_WINDOW, (106, 16, 642, 448)):
+                setreg(LCD, reg(LCD) | 1)
+                dma = (elapsed + 26000, pointer, raw)
             for y in range(height):
                 start = ((top+y)*W+left)*2
                 panel[start:start+width*2] = raw[y*width*2:(y+1)*width*2]
@@ -354,6 +401,8 @@ def run(nm, boot=None, mode="demo", model=5, force_full=False, lcd_fault=False,
             assert section >> 20 == index and section & 0x13 == 0x12
             assert bool(section & 0xc) == cached
         check_audio_timing(cpu, addresses)
+        if check_alignment:
+            check_live_gain(cpu, addresses)
     if scenario:
         scenario.verify()
         return

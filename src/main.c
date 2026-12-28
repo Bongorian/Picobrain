@@ -5,11 +5,16 @@
 #include <string.h>
 
 static uint16_t framebuffer[LCD_W * LCD_H] DMA_BUFFER;
-static uint16_t video_pixels[2][TV_W * TV_H] DMA_BUFFER;
+static union {
+    uint16_t portrait[2][TV_W * TV_H];
+    uint16_t landscape[LANDSCAPE_BUFFER_PIXELS];
+} video_pixels DMA_BUFFER;
 static struct Story story;
 static struct Contact contact;
 static struct Cursor cursor;
 static bool video_painted, tv_composed, menu_visible, lcd_fallback;
+static bool landscape;
+static struct Rect landscape_visible;
 static struct Menu menu;
 static bool rom_identified;
 static uint32_t rom_crc;
@@ -89,9 +94,37 @@ static void menu_draw(void)
 
 static void paint_tv_in_frame(void)
 {
-    view_video_scaled(framebuffer + landscape_index(TV_X+TV_W-1, TV_Y), LCD_W,
-                      &video, menu.settings.display);
+    if (landscape) {
+        struct Rect area = view_landscape_area(&video);
+        if (area.w != landscape_visible.w || area.h != landscape_visible.h)
+            view_landscape_background(framebuffer);
+        view_landscape_video(framebuffer, &video, area);
+        landscape_visible = area;
+    } else {
+        view_video_scaled(framebuffer + landscape_index(TV_X+TV_W-1, TV_Y), LCD_W,
+                          &video, menu.settings.display);
+    }
     tv_composed = true;
+}
+
+static unsigned volume_level(void)
+{
+    return menu.settings.level[menu.settings.route];
+}
+
+static void paint_playfield(enum LaunchMode mode, unsigned page, bool audible)
+{
+    landscape_visible = (struct Rect){0};
+    if (landscape) {
+        if (!video_painted) view_landscape_background(framebuffer);
+    } else {
+        view_background(framebuffer, mode);
+        view_book(framebuffer, story.pages[page], page);
+        view_pad(framebuffer);
+        view_audio(framebuffer, audible, volume_level());
+    }
+    tv_composed = false;
+    if (video_painted) paint_tv_in_frame();
 }
 
 static struct Rect pack_tv(unsigned slot, struct Rect last_native)
@@ -102,11 +135,11 @@ static struct Rect pack_tv(unsigned slot, struct Rect last_native)
         /* Clear the old borders with a full TV window on geometry changes. */
         if (native.w == last_native.w && native.h == last_native.h &&
             native.w && native.h && !((native.y | native.h) & 1)) {
-            view_video_native(video_pixels[slot], &video);
+            view_video_native(video_pixels.portrait[slot], &video);
             return native;
         }
     }
-    view_video_scaled(video_pixels[slot], TV_H, &video, mode);
+    view_video_scaled(video_pixels.portrait[slot], TV_H, &video, mode);
     return view_tv;
 }
 
@@ -157,13 +190,12 @@ void brain_main(unsigned zero, unsigned mach, uintptr_t dt)
         menu_open_library(&menu);
         menu_draw();
     } else {
-        view_background(framebuffer, launch.mode);
-        view_book(framebuffer, story.pages[0], 0);
-        view_pad(framebuffer);
+        paint_playfield(launch.mode, 0, false);
     }
     if (!present(view_screen, &launch.full_refresh)) return;
 
     unsigned page = 0, shown_page = 0, carry = 0, latched_buttons = 0;
+    unsigned shown_level = volume_level();
     bool shown_audio = false, pending_frame = false, resume_sound = false;
     bool suppress_keys = false, suppress_touch = false;
     unsigned skipped_frames = 1;
@@ -184,7 +216,7 @@ void brain_main(unsigned zero, unsigned mach, uintptr_t dt)
         bool audible = audio_active();
         uint32_t now = now_us();
         poll_input(now);
-        if ((menu_visible || (input.presses & KEY_MENU)) && !lcd_ready()) {
+        if ((menu_visible || (input.presses & (KEY_MENU | KEY_HOME))) && !lcd_ready()) {
             if (lcd_stalled() && !recover_lcd(&launch.full_refresh)) return;
             continue;
         }
@@ -199,6 +231,7 @@ void brain_main(unsigned zero, unsigned mach, uintptr_t dt)
             if (audible) audio_stop();
             menu_visible = true;
             menu_open(&menu, running, touch.down);
+            menu_commit_volume(&menu);
             menu_draw();
             if (!present(view_screen, &launch.full_refresh)) return;
             continue;
@@ -269,8 +302,9 @@ void brain_main(unsigned zero, unsigned mach, uintptr_t dt)
                 suppress_keys = input.physical != 0;
                 latched_buttons = 0;
                 suppress_touch = touch.down;
-                if (resume_sound) audio_start(menu.settings.route, menu.settings.level[menu.settings.route]);
+                if (resume_sound) audio_start(menu.settings.route, volume_level());
                 shown_audio = audio_active();
+                shown_level = volume_level();
                 launch.full_refresh = forced_full || lcd_fallback || menu.settings.refresh == REFRESH_FULL;
                 fps = running ? emulator_fps() : 60;
                 frame_us = 1000000 / fps;
@@ -283,12 +317,7 @@ void brain_main(unsigned zero, unsigned mach, uintptr_t dt)
                 last_native = (struct Rect){0};
                 shown_surface = SURFACE_NONE;
                 shown_page = page;
-                view_background(framebuffer, launch.mode);
-                view_book(framebuffer, story.pages[page], page);
-                view_pad(framebuffer);
-                view_audio(framebuffer, shown_audio);
-                tv_composed = false;
-                if (video_painted) paint_tv_in_frame();
+                paint_playfield(launch.mode, page, shown_audio);
                 if (!present(view_screen, &launch.full_refresh)) return;
                 next_frame = next_video = next_ui = now_us();
             } else if (changed) {
@@ -298,12 +327,33 @@ void brain_main(unsigned zero, unsigned mach, uintptr_t dt)
             continue;
         }
 
+        if (running && !suppress_keys && (presses & KEY_HOME)) {
+            landscape = !landscape;
+            suppress_touch = touch.down;
+            contact = (struct Contact){0};
+            cursor.area = (struct Rect){0};
+            latched_buttons = 0;
+            last_native = (struct Rect){0};
+            packed = (struct Rect){0};
+            shown_surface = SURFACE_NONE;
+            shown_page = page;
+            shown_audio = audible;
+            shown_level = volume_level();
+            video_painted |= pending_frame;
+            pending_frame = false;
+            paint_playfield(launch.mode, page, audible);
+            if (!present(view_screen, &launch.full_refresh)) return;
+            continue;
+        }
+
         if (suppress_touch) touch.down = false;
-        struct Pen pen = story_pen(&contact, touch);
-        unsigned actions = suppress_keys || !presses ? 0 : game_keys(&menu.settings, presses);
+        struct Touch pen_touch = landscape ? touch_on_landscape_pad(touch, landscape_visible) : touch;
+        struct Pen pen = story_pen(&contact, pen_touch);
+        if (suppress_keys) presses = 0;
+        unsigned actions = presses ? game_keys(&menu.settings, presses, !landscape) : 0;
         /* A tap can start and end while the 68000 is still in one frame. */
         latched_buttons |= actions & (KEY_UP | KEY_DOWN | KEY_LEFT | KEY_RIGHT | KEY_RED);
-        page = page_move(page, actions);
+        page = page_move(page, actions, presses);
         if (running && (actions & KEY_RESET)) {
             emulator_reset();
             pending_frame = false;
@@ -311,10 +361,22 @@ void brain_main(unsigned zero, unsigned mach, uintptr_t dt)
             page = 0;
         }
         if (running && (actions & KEY_SOUND)) {
-            if (audible) audio_stop();
-            else audio_start(menu.settings.route, menu.settings.level[menu.settings.route]);
+            if (audible) {
+                audio_stop();
+                menu_commit_volume(&menu);
+            } else {
+                audio_start(menu.settings.route, volume_level());
+            }
             audible = audio_active();
             next_frame = now = now_us();
+        }
+        if (running && (presses & (KEY_VOLUME_DOWN | KEY_VOLUME_UP))) {
+            int delta = !!(presses & KEY_VOLUME_UP) - !!(presses & KEY_VOLUME_DOWN);
+            if (menu_change_volume(&menu, delta) && audible) {
+                audio_set_level(volume_level());
+                audible = audio_active();
+                now = now_us();
+            }
         }
 
         int32_t lag = now - next_frame;
@@ -326,12 +388,13 @@ void brain_main(unsigned zero, unsigned mach, uintptr_t dt)
             unsigned allowed_skips = audible ? 2 : 1;
             bool draw = !pending_frame && video_due &&
                         (skipped_frames >= allowed_skips || (unsigned)lag < frame_us);
-            unsigned held = suppress_keys ? 0 : game_keys(&menu.settings, input.physical);
+            unsigned held = suppress_keys ? 0 : game_keys(&menu.settings, input.physical, !landscape);
             emulator_frame(held | latched_buttons, page, pen, draw);
             latched_buttons = 0;
             touch = input.touch;
             if (suppress_touch) touch.down = false;
-            pen = story_pen(&contact, touch);
+            pen_touch = landscape ? touch_on_landscape_pad(touch, landscape_visible) : touch;
+            pen = story_pen(&contact, pen_touch);
             pending_frame |= draw;
             skipped_frames = draw ? 0 : skipped_frames + 1;
             if (draw) tv_composed = false;
@@ -345,10 +408,27 @@ void brain_main(unsigned zero, unsigned mach, uintptr_t dt)
         if (!lcd_ready()) {
             if (lcd_stalled()) {
                 if (!recover_lcd(&launch.full_refresh)) return;
-            } else if (pending_frame && !launch.full_refresh && !packed.w &&
+            } else if (!landscape && pending_frame && !launch.full_refresh && !packed.w &&
                        !touch.down && !cursor.area.w) {
                 /* The other buffer belongs to the LCD until RUN clears. */
                 packed = pack_tv(pack_slot, last_native);
+            }
+            continue;
+        }
+
+        if (landscape) {
+            if (!pending_frame) continue;
+            pending_frame = false;
+            video_painted = true;
+            next_video = now + 33333;
+            struct Rect area = view_landscape_area(&video);
+            if (launch.full_refresh || area.w != landscape_visible.w || area.h != landscape_visible.h) {
+                paint_tv_in_frame();
+                if (!present(view_screen, &launch.full_refresh)) return;
+            } else {
+                struct Rect window = view_landscape_packed(video_pixels.landscape, &video, area);
+                if (!lcd_present_packed(video_pixels.landscape, window) &&
+                    !recover_lcd(&launch.full_refresh)) return;
             }
             continue;
         }
@@ -357,7 +437,8 @@ void brain_main(unsigned zero, unsigned mach, uintptr_t dt)
         const bool moved = surface != shown_surface || (surface != SURFACE_NONE &&
                            (shown_point.x != touch.pos.x || shown_point.y != touch.pos.y));
         const bool ui_due = (int32_t)(now - next_ui) >= 0 &&
-                            (page != shown_page || moved || audible != shown_audio);
+                            (page != shown_page || moved || audible != shown_audio ||
+                             volume_level() != shown_level);
         struct Rect dirty = {0};
         if (ui_due) {
             if (moved || page != shown_page)
@@ -371,12 +452,13 @@ void brain_main(unsigned zero, unsigned mach, uintptr_t dt)
                 view_cursor_draw(framebuffer, &cursor, touch.pos, surface);
                 dirty = rect_union(dirty, cursor.area);
             }
-            if (audible != shown_audio) {
-                view_audio(framebuffer, audible);
+            if (audible != shown_audio || volume_level() != shown_level) {
+                view_audio(framebuffer, audible, volume_level());
                 dirty = rect_union(dirty, view_sound);
             }
             shown_page = page;
             shown_audio = audible;
+            shown_level = volume_level();
             shown_surface = surface;
             shown_point = touch.pos;
             next_ui = now + 16000;
@@ -402,7 +484,7 @@ void brain_main(unsigned zero, unsigned mach, uintptr_t dt)
                 if (!packed.w) packed = pack_tv(pack_slot, last_native);
                 if (menu.settings.display == DISPLAY_NATIVE)
                     last_native = view_native_area(&video);
-                if (!lcd_present_packed(video_pixels[pack_slot], packed)) {
+                if (!lcd_present_packed(video_pixels.portrait[pack_slot], packed)) {
                     if (!recover_lcd(&launch.full_refresh)) return;
                 } else {
                     pack_slot ^= 1;

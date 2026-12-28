@@ -21,7 +21,7 @@ enum { MENU_SCROLL_X = 430, MENU_SCROLL_W = 30,
 struct Menu {
     enum MenuScreen screen;
     unsigned selected, first, calibration_step;
-    bool waiting, running, card_readable, touch_down, scrolling;
+    bool waiting, running, card_readable, touch_down, scrolling, volume_pending;
     unsigned scroll_grab;
     const char *status;
     const char *cartridge;
@@ -39,4 +39,6 @@ struct Rect menu_scroll_thumb(unsigned count, unsigned first);
 const char *menu_title(const struct Menu *menu);
 const char *menu_label(const struct Menu *menu, unsigned index);
 const char *menu_value(const struct Menu *menu, unsigned index);
-unsigned game_keys(const struct Settings *settings, KeyMask physical);
+unsigned game_keys(const struct Settings *settings, KeyMask physical, bool portrait);
+bool menu_change_volume(struct Menu *menu, int delta);
+void menu_commit_volume(struct Menu *menu);
