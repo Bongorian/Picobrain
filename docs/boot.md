@@ -95,7 +95,7 @@ ARM命令数から48 MIPS相当の時刻を進めるモデルで、検証用カ�
 
 ### v0.6.0のRAMキャッシュと音声タイミング
 
-カードの `PBC5.txt` で `fastmem=1` にすると、CPUが使うRAMにARM926のデータキャッシュを有効にできます。LCDと音声のDMA領域はキャッシュ対象から外しています。従来の `uEnv.txt` ではキャッシュなしで起動します。初期値は `fastmem=0` です。[ARM926EJ-Sの技術資料](https://documentation-service.arm.com/static/5e8e3d1088295d1e18d3a9b2)
+カードの `PBC5.txt` で `fastmem=1` にすると、CPUが使うRAMにARM926のデータキャッシュを有効にできます。LCDと音声のDMA領域はキャッシュ対象から外しています。v0.6.9以降の配布設定は `fastmem=1` です。起動画面で止まる場合は `PBC5.txt` を `fastmem=0` に変更して再起動できます。[ARM926EJ-Sの技術資料](https://documentation-service.arm.com/static/5e8e3d1088295d1e18d3a9b2)
 
 キャッシュ切り替えの前にスプラッシュのLCD転送が完了するのを待ちます。ARM926EJ-Sのシステム制御レジスターを変更した後は、分岐で命令フェッチを切り替えます。v0.6.2で実機が止まった切り替え経路に、このコアの命令表にないCP15操作がありました。 [ARM926EJ-S Technical Reference Manualのキャッシュ操作とMMUの有効化](https://documentation-service.arm.com/static/5e8e3d1088295d1e18d3a9b2)
 

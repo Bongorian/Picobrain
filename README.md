@@ -100,7 +100,7 @@ python3 tools/pack.py --book "My Cartridge.PBK" --page 0=cover.png --page 1=spre
 
 PW-SH5実機で、ROMの起動、絵本との同時表示とページ送り、ペンの追従、内蔵スピーカーの確認音、設定とステートの保持を確認しました。Pico Signal Relayの映像と曲の同時再生はARM926モデルで通し確認済みです。実機での同デモの再生確認と、市販タイトルごとの互換性確認は今後の作業です。[起動と計測の詳細](docs/boot.md)
 
-画面表示に問題が出る場合は、SD上の `PBC5.txt` で `fullframes=1` を設定し、再起動してください。`fastmem=1` はRAMキャッシュを有効にします。配布時は `fastmem=0` です。[画面転送とRAMキャッシュ](docs/boot.md)
+v0.6.9以降の配布設定は `fastmem=1` で、RAMキャッシュが有効です。起動画面で止まる場合は、SDのルートにある `PBC5.txt` で `fastmem=0` に変更して再起動してください。ゲーム中に描画が乱れる場合は、同じファイルで `fullframes=1` を試してください。[画面転送とRAMキャッシュ](docs/boot.md)
 
 ## 元にした実装
 
