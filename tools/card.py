@@ -8,7 +8,6 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 from zipfile import ZipFile
-from ce_icon import install_icon
 
 BOOT_FILES = (
     "loader/gen3_5.bin", "imx28-pwsh5.dtb", "SOURCES.ZIP",
@@ -35,13 +34,12 @@ def card_image(boot, output):
             for name in APP:
                 target = root / "アプリ" / "Picobrain" / name
                 target.parent.mkdir(parents=True, exist_ok=True)
-                data = archive.read("アプリ/binar-y/" + name)
-                if name == "AppMain.exe":
-                    data = install_icon(data, Path("assets/Picobrain.ico").read_bytes())
-                target.write_bytes(data)
+                # The PW-SH5 stock app menu rejected a resource-modified AppMain.exe.
+                target.write_bytes(archive.read("アプリ/binar-y/" + name))
 
         shutil.copyfile("build/brain.zImage", root / "brain.zImage")
         shutil.copyfile("build/DEMO.BIN", root / "DEMO.BIN")
+        shutil.copyfile("assets/Picobrain.ico", root / "Picobrain.ico")
         shutil.copyfile("uEnv.txt", root / "uEnv.txt")
         shutil.copyfile("README.md", root / "PICO.TXT")
         shutil.copyfile("build/PICO-SRC.ZIP", root / "PICO-SRC.ZIP")

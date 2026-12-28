@@ -2,7 +2,7 @@
 
 ## SDからの起動
 
-1. 純正メニューがSD上の `アプリ/Picobrain/AppMain.exe` を起動します。SDイメージの生成時に、exeopenerのPEリソースへ [Picobrainのアイコン](../assets/Picobrain.ico) を追加します。BrainLILOとPW-SH5用U-Bootの起動手順は [binar-yの起動部品](https://github.com/Bongorian/binar-y/blob/main/docs/boot-sources.md) を使用します。
+1. 純正メニューがSD上の `アプリ/Picobrain/AppMain.exe` を起動します。純正メニューで起動できるよう、exeopenerは元のバイナリを使います。[Picobrainのアイコン](../assets/Picobrain.ico) はSDのルートに置き、起動画面にも同じ図柄を表示します。BrainLILOとPW-SH5用U-Bootの起動手順は [binar-yの起動部品](https://github.com/Bongorian/binar-y/blob/main/docs/boot-sources.md) を使用します。
 2. U-Bootが `uEnv.txt` を読み、`STORY.BIN` と `DEMO.BIN` を別々のRAM領域へ読み込みます。各ファイルの読込を6 MiBと1バイトに制限し、実際のサイズを各領域の直前に記録します。
 3. ARMのエントリはDTBでPW-SH5を判定してからLCDを初期化し、起動画面を表示します。ファームウェアがパッケージの形式、長さ、ページ画像の配置、カートリッジのリセットベクタを検証します。
 4. 有効な `STORY.BIN` があれば使用します。見つからない場合や形式に問題がある場合は `DEMO.BIN` を試します。両方とも利用できない場合は上段にエラーを表示します。
@@ -37,3 +37,16 @@ LCDIFがバスエラーを返すと、再初期化して全画面転送へ切り
 ファームウェアはブートローダーが選択済みのカードをSSP1で扱います。第1パーティションのFAT32は読み取り専用で、`ROMS` 内のファイルを読み込みます。第2パーティションのPicobrain専用領域に、設定と3つのステートスロットを保存します。旧イメージには第2パーティションがありません。[NXP i.MX28リファレンスマニュアル](https://www.nxp.jp/docs/en/reference-manual/MCIMX28RM.pdf) · [Microsoft FAT32仕様](https://www.ercankoclar.com/wp-content/uploads/2017/11/Microsoft-Extensible-Firmware-Initiative-FAT32-File-System-Specification-ANA-KAYNAK.pdf)
 
 各保存先は2つの領域を交互に使います。データを書き終えてから世代番号とCRCを含むヘッダーを書き込みます。読み込み時に最新世代のデータが壊れていれば、前の世代に戻ります。ステート形式は同梱のPicoDriveコア用です。
+
+## PW-SH5実機での計測
+
+同じ128 KiBのVJ Machine ROMを、SDの `STORY.BIN` から起動しました。PW-SH5内蔵のマイクロ秒タイマーで計測しています。初回は4:3で起動し、電源を入れ直した後は保存済みの原寸表示が適用されました。
+
+| 測定範囲 | 実測値 |
+| --- | --- |
+| U-BootのSD読み込み開始からVJの初回映像のLCD転送完了まで | 初回3.180秒、電源再投入後3.402秒 |
+| ステートの生成からSDへのコミット完了まで | 586.8、536.4、533.0 ms |
+| SDからの読み込みからステート復元完了まで | 325.7、323.7、323.5 ms |
+| 電源再投入後のステート復元 | 323.5、323.4、323.4 ms |
+
+起動時間には純正メニューの操作とU-BootがSD読み込みを始めるまでの待ち時間を含みません。このカードでは電源を切って10秒待ち、再投入した後も、原寸表示、次ページをCに割り当てたキー設定、スロット1が残りました。スロット1の復元後、ページ3とCPU・RAM・VDP・PSG・ADPCMの照合値が保存時と一致しました。
