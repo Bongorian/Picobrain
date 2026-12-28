@@ -18,4 +18,5 @@ bool emulator_save(unsigned slot, uint32_t rom_crc, uint32_t rom_size, unsigned 
 bool emulator_restore(unsigned slot, uint32_t rom_crc, uint32_t rom_size, unsigned *page);
 unsigned emulator_fps(void);
 void emulator_frame(unsigned keys, unsigned page, struct Pen pen, bool draw);
+void emulator_poll_input(void);
 void audio_push(const int16_t *pcm, unsigned samples);

@@ -14,6 +14,40 @@ static bool rom_identified;
 static uint32_t rom_crc;
 static char rom_name[sizeof ((struct RomEntry *)0)->name];
 
+static bool inside(struct Rect r, struct Point point)
+{
+    return point.x >= r.x && point.x < r.x+r.w &&
+           point.y >= r.y && point.y < r.y+r.h;
+}
+
+static struct {
+    struct Touch touch;
+    unsigned physical, previous_raw, presses;
+    uint32_t next_scan;
+    bool red_tap;
+} input;
+
+static void poll_input(uint32_t now)
+{
+    struct Touch touch = touch_read(&story, now);
+    if (touch.down && !input.touch.down && inside(view_red_button, touch.pos))
+        input.red_tap = true;
+    input.touch = touch;
+    if ((int32_t)(now - input.next_scan) < 0) return;
+    unsigned raw = keys_read();
+    input.next_scan = now + 5000;
+    if (raw == input.previous_raw && raw != input.physical) {
+        input.presses |= raw & ~input.physical;
+        input.physical = raw;
+    }
+    input.previous_raw = raw;
+}
+
+void emulator_poll_input(void)
+{
+    poll_input(now_us());
+}
+
 static void identify_rom(void)
 {
     if (rom_identified) return;
@@ -37,11 +71,6 @@ static void menu_draw(void)
     view_menu(framebuffer, &view);
 }
 
-static bool inside(struct Rect r, struct Point point)
-{
-    return point.x >= r.x && point.x < r.x+r.w &&
-           point.y >= r.y && point.y < r.y+r.h;
-}
 
 static void paint_tv_in_frame(void)
 {
@@ -95,34 +124,28 @@ void brain_main(unsigned zero, unsigned mach, uintptr_t dt)
     view_pad(framebuffer);
     if (!present(view_screen, &launch.full_refresh)) return;
 
-    unsigned page = 0, shown_page = 0, physical = 0, previous_raw = 0, carry = 0;
-    unsigned keys = 0;
+    unsigned page = 0, shown_page = 0, carry = 0, latched_buttons = 0;
     bool shown_audio = false, pending_frame = false, resume_sound = false;
     bool suppress_keys = false, suppress_touch = false, touch_was_down = false;
     enum Surface shown_surface = SURFACE_NONE;
     struct Point shown_point = {0};
     struct Rect deferred_ui = {0}, last_native = {0};
-    uint32_t next_scan = now_us(), next_frame = next_scan, next_video = next_scan;
-    uint32_t next_ui = next_scan;
+    input.next_scan = now_us();
+    uint32_t next_frame = input.next_scan, next_video = next_frame;
+    uint32_t next_ui = next_frame;
     unsigned fps = running ? emulator_fps() : 60;
     unsigned frame_us = 1000000 / fps;
     for (;;) {
         audio_service();
         bool audible = audio_active();
         uint32_t now = now_us();
-        struct Touch touch = touch_read(&story, now);
-        unsigned presses = 0;
-        if ((int32_t)(now - next_scan) >= 0) {
-            unsigned raw = keys_read();
-            next_scan = now + 5000;
-            if (raw == previous_raw && raw != physical) {
-                presses = raw & ~physical;
-                physical = raw;
-                if (!menu_visible) keys = game_keys(&menu.settings, physical);
-            }
-            previous_raw = raw;
-        }
-        if (suppress_keys && !physical) suppress_keys = false;
+        poll_input(now);
+        struct Touch touch = input.touch;
+        unsigned presses = input.presses;
+        input.presses = 0;
+        bool red_tap = input.red_tap;
+        input.red_tap = false;
+        if (suppress_keys && !input.physical) suppress_keys = false;
         if (suppress_touch && !touch.down) suppress_touch = false;
 
         bool tap_menu = touch.down && !touch_was_down && inside(view_menu_button, touch.pos);
@@ -184,8 +207,8 @@ void brain_main(unsigned zero, unsigned mach, uintptr_t dt)
             }
             if (action == MENU_RESUME) {
                 menu_visible = false;
-                suppress_keys = physical != 0;
-                keys = 0;
+                suppress_keys = input.physical != 0;
+                latched_buttons = 0;
                 suppress_touch = touch.down;
                 if (resume_sound) audio_start();
                 shown_audio = audio_active();
@@ -216,6 +239,9 @@ void brain_main(unsigned zero, unsigned mach, uintptr_t dt)
         if (suppress_touch) touch.down = false;
         struct Pen pen = story_pen(&contact, touch);
         unsigned actions = suppress_keys || !presses ? 0 : game_keys(&menu.settings, presses);
+        /* A tap can start and end while the 68000 is still in one frame. */
+        latched_buttons |= actions & (KEY_UP | KEY_DOWN | KEY_LEFT | KEY_RIGHT | KEY_RED);
+        if (red_tap && !suppress_touch) latched_buttons |= KEY_RED;
         page = page_move(page, actions);
         if (running && (actions & KEY_RESET)) {
             emulator_reset();
@@ -230,9 +256,15 @@ void brain_main(unsigned zero, unsigned mach, uintptr_t dt)
 
         int32_t lag = now - next_frame;
         if (running && lag >= 0) {
-            bool draw = !pending_frame && (int32_t)(now - next_video) >= 0 &&
-                        (unsigned)lag < frame_us;
-            emulator_frame(suppress_keys ? 0 : keys, page, pen, draw);
+            int32_t video_lag = now - next_video;
+            bool draw = !pending_frame && video_lag >= 0 &&
+                        ((unsigned)lag < frame_us || video_lag >= 80000);
+            unsigned held = suppress_keys ? 0 : game_keys(&menu.settings, input.physical);
+            emulator_frame(held | latched_buttons, page, pen, draw);
+            latched_buttons = 0;
+            touch = input.touch;
+            if (suppress_touch) touch.down = false;
+            pen = story_pen(&contact, touch);
             pending_frame |= draw;
             next_frame += frame_us;
             carry += 1000000 % fps;

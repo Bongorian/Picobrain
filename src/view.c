@@ -12,6 +12,7 @@ const struct Rect view_tv = {TV_X, TV_Y, TV_W, TV_H};
 const struct Rect view_spread = {BOOK_X-2, 316, BOOK_W+4, BOOK_Y+BOOK_H+4-316};
 const struct Rect view_sound = {338, 594, 128, 19};
 const struct Rect view_menu_button = {281, 315, 86, 19};
+const struct Rect view_red_button = {270, 591, 61, 24};
 extern const uint16_t boot_mark[128][128];
 
 static void box(uint16_t *fb, unsigned x, unsigned y, unsigned w, unsigned h, uint16_t color)
@@ -123,6 +124,11 @@ void view_background(uint16_t *fb, enum LaunchMode mode)
     }
     label(fb, PAD_X, 597, "PEN TABLET", TEXT, 2);
     view_audio(fb, false);
+    if (mode >= LAUNCH_DEMO) {
+        box(fb, view_red_button.x, view_red_button.y, view_red_button.w, view_red_button.h, RIM);
+        box(fb, 276, 599, 7, 7, CORAL);
+        label(fb, 290, 597, "RED", TEXT, 2);
+    }
     if (mode == LAUNCH_RECOVERY || mode == LAUNCH_DEMO)
         label(fb, 155, 597, mode == LAUNCH_RECOVERY ? "STORY ERROR / DEMO" : "DEMO",
               mode == LAUNCH_RECOVERY ? CORAL : SUBTLE, 1);

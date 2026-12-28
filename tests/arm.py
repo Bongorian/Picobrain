@@ -7,7 +7,7 @@ import zlib
 from zipfile import ZipFile
 
 from unicorn import UC_ARCH_ARM, UC_HOOK_CODE, UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE, UC_MODE_ARM, Uc
-from unicorn.arm_const import UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_CPU_ARM_926
+from unicorn.arm_const import UC_ARM_REG_LR, UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_CPU_ARM_926
 
 BASE, PACK, DEMO, DTB = 0x42000000, 0x43000000, 0x43800000, 0x47b65000
 LCD, TIMER, PIN, ADC = 0x80030000, 0x8001c0c0, 0x80018000, 0x80050000
@@ -53,7 +53,7 @@ def device_tree(model, boot):
     return header + reserve + tree + names
 
 
-def run(nm, boot=None, mode="demo", model=5, force_full=False, lcd_fault=False, pal=False, scenario=None):
+def run(nm, boot=None, mode="demo", model=5, force_full=False, lcd_fault=False, pal=False, scenario=None, slow_input=False):
     image = Path("build/brain.zImage").read_bytes()
     assert struct.unpack_from("<III", image, 36) == (0x016f2818, BASE, BASE+len(image))
     addresses = {}
@@ -106,6 +106,9 @@ def run(nm, boot=None, mode="demo", model=5, force_full=False, lcd_fault=False, 
     params = []
     running = mode in ("demo", "fallback", "story")
     count = 25 if mode == "demo" and not (force_full or lcd_fault) else 3
+    if slow_input: count = 6
+    guest_keys, frame_exit, started = [], None, 0
+    inside_frame = False
     pen_history = []
     page_colors = []
     heard_pcm = {"adpcm": False, "psg": False}
@@ -114,6 +117,11 @@ def run(nm, boot=None, mode="demo", model=5, force_full=False, lcd_fault=False, 
     # both independently touch-sensitive surfaces with a release in between.
     def input_state():
         if scenario: return False, False, scenario.touch
+        if slow_input:
+            tapped = inside_frame and len(guest_keys) == 1 and 7000 <= elapsed-started < 45000
+            if slow_input == "pen":
+                return False, False, (303, 602) if tapped else None
+            return False, tapped, None
         n = len(frames)
         key_x = 4 <= n < 8 or 19 <= n < 22
         red = 9 <= n < 19
@@ -221,6 +229,24 @@ def run(nm, boot=None, mode="demo", model=5, force_full=False, lcd_fault=False, 
             channel = "psg" if input_state()[1] else "adpcm"
             heard_pcm[channel] = True
 
+    def frame_started(uc, *_):
+        nonlocal inside_frame, started, frame_exit
+        inside_frame = True
+        started = elapsed
+        guest_keys.append(uc.reg_read(UC_ARM_REG_R0))
+        if frame_exit is None:
+            frame_exit = uc.reg_read(UC_ARM_REG_LR)
+            uc.hook_add(UC_HOOK_CODE, frame_finished, begin=frame_exit, end=frame_exit)
+
+    def scanline_poll(_uc, *_):
+        nonlocal elapsed
+        elapsed += 4000
+
+    def frame_finished(_uc, *_):
+        nonlocal inside_frame, elapsed
+        inside_frame = False
+        elapsed = max(elapsed, started+84000)
+
     def unexpected_fm_init(_cpu, _address, _size, name):
         raise AssertionError(f"Pico firmware initialized {name}")
 
@@ -232,6 +258,11 @@ def run(nm, boot=None, mode="demo", model=5, force_full=False, lcd_fault=False, 
         if name in addresses:
             cpu.hook_add(UC_HOOK_CODE, unexpected_fm_init, name,
                          begin=addresses[name], end=addresses[name])
+    if slow_input:
+        address = addresses["emulator_frame"]
+        cpu.hook_add(UC_HOOK_CODE, frame_started, begin=address, end=address)
+        address = addresses["emulator_poll_input"]
+        cpu.hook_add(UC_HOOK_CODE, scanline_poll, begin=address, end=address)
     cpu.emu_start(BASE, 0, count=450_000_000 if scenario else
                   190_000_000 if running else 10_000_000)
     if scenario:
@@ -246,6 +277,12 @@ def run(nm, boot=None, mode="demo", model=5, force_full=False, lcd_fault=False, 
         assert not frames
         return
     assert len(frames) == count, len(frames)
+    if slow_input:
+        # A button tap started and ended during one slow frame. It must
+        # reach the next guest frame exactly once.
+        assert [i for i, held in enumerate(guest_keys) if held & 16] == [1], guest_keys
+        assert totals["video"] == count*240000
+        return
     if force_full:
         assert totals["video"] == count * FULL_BYTES
         return
@@ -283,5 +320,7 @@ if __name__ == "__main__":
     run(nm, boot, mode="story", force_full=True)
     run(nm, boot, mode="story", lcd_fault=True)
     run(nm, boot, mode="story", lcd_fault="stuck")
+    run(nm, boot, mode="story", slow_input="key")
+    run(nm, boot, mode="story", slow_input="pen")
     run(nm, boot, mode="empty", model=4)
     print("ARM926 bootstrap, LCD, cartridge recovery, pen, page and Pico-only sound (NTSC/PAL): OK")

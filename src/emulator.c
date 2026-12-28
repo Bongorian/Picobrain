@@ -5,6 +5,7 @@
 #include "storage.h"
 
 struct Video video;
+static void (*pico_line_hook)(void);
 static int16_t samples[AUDIO_RATE / 50 + 4] __attribute__((aligned(16)));
 static const size_t cartridge_limit = 0x400000;
 static uint8_t *const cartridge = (uint8_t *)0x42800000;
@@ -23,6 +24,12 @@ void emu_video_mode_change(int line, int lines, int col, int cols)
 static void write_sound(int bytes)
 {
     audio_push(samples, bytes / sizeof samples[0]);
+}
+
+static void service_scanline(void)
+{
+    pico_line_hook();
+    if (!(Pico.m.scanline & 15)) emulator_poll_input();
 }
 
 bool emulator_load(const uint8_t *rom, size_t length)
@@ -69,6 +76,8 @@ bool emulator_load(const uint8_t *rom, size_t length)
     Pico.rom = cartridge;
     Pico.romsize = padded;
     PicoInitPico();
+    pico_line_hook = PicoLineHook;
+    PicoLineHook = service_scanline;
     PicoMemSetupPico();
     PicoPower();
     PicoDrawSetOutFormat(PDF_RGB555, 0);

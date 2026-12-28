@@ -3,7 +3,7 @@
 enum { SETTINGS_VERSION = 1 };
 static const char *const physical_names[PHYSICAL_KEYS] = {
     "UP", "DOWN", "LEFT", "RIGHT", "ENTER", "Z", "X", "BACKSPACE", "ONSEI", "BACK",
-    "Q", "W", "E", "A", "C", "U", "Y", "O",
+    "F", "J", "G", "D", "C", "U", "Y", "O",
     "M", "N", "B", "V", "SHIFT", "PAGE UP", "SPACE", "MINUS",
     "I", "P", "T", "R", "L", "K"
 };
