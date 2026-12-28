@@ -74,6 +74,10 @@ static void menu_draw(void)
         .prev = menu.first > 0
     };
     unsigned count = menu_count(&menu);
+    if (menu.screen == MENU_ROMS && count > MENU_ROWS) {
+        view.scroll_thumb = menu_scroll_thumb(count, menu.first);
+        view.scrolling = menu.scrolling;
+    }
     view.next = count > menu.first+MENU_ROWS;
     for (unsigned i = menu.first; i < count && view.count < MENU_ROWS; ++i) {
         view.labels[view.count] = menu_label(&menu, i);
@@ -201,7 +205,9 @@ void brain_main(unsigned zero, unsigned mach, uintptr_t dt)
         }
         if (menu_visible) {
             bool changed = presses || touch.down != menu.touch_down;
+            unsigned previous_first = menu.first;
             enum MenuAction action = menu_input(&menu, presses, touch);
+            changed |= menu.first != previous_first;
             if (action == MENU_ROM_SELECTED || action == MENU_SAVE_SLOT || action == MENU_LOAD_SLOT) {
                 menu.status = action == MENU_SAVE_SLOT ? "SAVING STATE" :
                     action == MENU_LOAD_SLOT ? "READING STATE" : "READING ROM / BOOK";

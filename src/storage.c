@@ -101,7 +101,9 @@ bool storage_mount(void)
         fs.root = 0;
         return false;
     }
-    if (journal_candidate && journal >= first+length && sd_read(journal, &sector) &&
+    const bool journal_outside = journal >= first+length ||
+        (journal && journal < first && SAVE_SECTORS <= first-journal);
+    if (journal_candidate && journal_outside && sd_read(journal, &sector) &&
         !memcmp(sector.bytes, "PBSTORE1", 8))
         fs.journal = journal;
     return true;

@@ -14,8 +14,9 @@ struct Cursor {
 struct MenuView {
     const char *title, *cartridge, *status;
     const char *labels[MENU_ROWS], *values[MENU_ROWS];
+    struct Rect scroll_thumb;
     unsigned count, selected;
-    bool root, prev, next;
+    bool root, prev, next, scrolling;
 };
 
 extern const struct Rect view_screen, view_tv, view_spread, view_sound;

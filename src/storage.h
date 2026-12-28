@@ -1,7 +1,7 @@
 #pragma once
 #include "story.h"
 
-enum { ROM_COUNT = 48, ROM_NAME_SIZE = 36, FAT_NAME_SIZE = 256,
+enum { ROM_COUNT = 256, ROM_NAME_SIZE = 36, FAT_NAME_SIZE = 256,
        STATE_SLOTS = 3, STATE_LIMIT = 320 * 512 };
 struct CardFile { uint32_t cluster, size; };
 struct RomEntry {

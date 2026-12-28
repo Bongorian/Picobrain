@@ -48,7 +48,7 @@ def fat_long_name(name, short_name, bad_checksum=False):
     return parts
 
 
-def sd_disk(pack, raw=None, nested=False):
+def sd_disk(pack, raw=None, nested=False, extra=0):
     disk = {}
 
     def sector(lba):
@@ -81,8 +81,9 @@ def sd_disk(pack, raw=None, nested=False):
         chain([4, 5, 6])
         folders = [sector(data+2), sector(data+3), sector(data+4)]
     else:
-        chain([3, 5])
-        folders = [sector(data+1), sector(data+3)]
+        directories = [3, 5, 6] if extra else [3, 5]
+        chain(directories)
+        folders = [sector(data+cluster-2) for cluster in directories]
     for offset in range(0, 14*32, 32):
         folders[0][offset] = 0xe5
 
@@ -105,6 +106,8 @@ def sd_disk(pack, raw=None, nested=False):
             (b"BOOKA~1 PBK", pack_book(spreads), long_cart("a.pbk")),
             (b"BOOKB~1 PBK", b"invalid", long_cart("B.PBK")),
         ]
+    for n in range(extra):
+        files.append((f"EXTRA{n:02d} BIN".encode(), raw, None))
     next_cluster, slot = 16, 14
     for i, (name, payload, title) in enumerate(files):
         stride = 2
@@ -133,6 +136,8 @@ def sd_disk(pack, raw=None, nested=False):
 class MenuTrial:
     def __init__(self, disk, script, writing=True, expected=None):
         self.disk = disk
+        start, size = struct.unpack_from("<II", disk[0], 454)
+        self.medium_end = max(start + size, SAVE+2048)
         self.script = iter(script)
         self.writing = writing
         self.expected = expected
@@ -211,7 +216,7 @@ class MenuTrial:
         self.command = self.get(SSP+0x10)
         assert self.command in (17, 24)
         assert self.get(SSP+0x30) == 512 and self.get(SSP+0x40) == 9
-        assert self.lba < SAVE+2048
+        assert self.lba < self.medium_end
         self.transfer = (bytearray(self.disk.get(self.lba, ZERO)) if self.command == 17
                          else bytearray(512))
         self.put(STATUS, PRESENT | 0x0d)
@@ -290,6 +295,15 @@ def keys(sequence):
     return [event for key in sequence for event in (key, None)]
 
 
+def volume_after_journal(disk):
+    start = SAVE + 2048
+    relocated = {start+lba-BOOT if BOOT <= lba < SAVE else lba: sector
+                 for lba, sector in disk.items()}
+    relocated[0] = bytearray(disk[0])
+    struct.pack_into("<I", relocated[0], 454, start)
+    return relocated
+
+
 def page(value):
     def check(trial):
         assert trial.page == value, (trial.step, trial.page, value)
@@ -312,6 +326,13 @@ def waiting_for_selection(trial):
     assert not trial.loads and not trial.frames
     assert trial.get(trial.addresses["menu"]) == 1  # MENU_ROMS is the first field.
 
+def scrolled_to(first):
+    def check(trial):
+        assert trial.get(trial.addresses["menu"]+8) == first
+        assert not trial.loads and not trial.frames
+    return check
+
+
 
 def screen_in(region):
     def screen(trial):
@@ -327,6 +348,15 @@ full = screen_in((0, 0, 854, 480))
 
 def main(nm, boot):
     pack = Path("build/DEMO.BIN").read_bytes()
+    scroll = MenuTrial(sd_disk(pack, extra=16), [
+        None, waiting_for_selection,
+        (444, 175), (260, 645), scrolled_to(9), None,
+        (444, 138), None, scrolled_to(0),
+        (444, 655), None, scrolled_to(9),
+        (135, 638), None, cartridge_name(b"EXTRA15.BIN"),
+    ], writing=False)
+    run(nm, boot, mode="empty", scenario=scroll, autoboot=False)
+    assert scroll.loads == 1
     library = MenuTrial(sd_disk(pack, nested=True), [
         "E", None, waiting_for_selection, *keys("E"), book_pixel(0xf800),
         *keys("X"), page(1), book_pixel(0x07e0),
@@ -373,7 +403,7 @@ def main(nm, boot):
     struct.pack_into("<I", legacy, 24, crc32(legacy[:24]))
     legacy[28:] = bytes(512-28)
     disk[SAVE+5+321+1][80] ^= 1
-    second = MenuTrial(disk, [
+    second = MenuTrial(volume_after_journal(disk), [
         None, full, *keys("X"), page(0), *keys("C"), page(1),
         *keys("BDDDDD" + "EE"), page(1),  # Earlier bank after reboot.
     ], writing=False, expected=first.saved)

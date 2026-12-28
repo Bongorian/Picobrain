@@ -1,4 +1,5 @@
 #include "view.h"
+#include <string.h>
 
 enum {
     YELLOW = 0xfe60, NAVY = 0x214f, ORANGE = 0xf420, RED = 0xf1c2,
@@ -424,11 +425,26 @@ void view_menu(uint16_t *fb, const struct MenuView *menu)
         bool selected = i == menu->selected;
         unsigned height = step-6;
         unsigned text_y = y + (height-14)/2;
-        box(fb, 20, y, 440, height, selected ? YELLOW : RIM);
+        unsigned width = menu->scroll_thumb.h ? MENU_SCROLL_X - 28 : 440;
+        box(fb, 20, y, width, height, selected ? YELLOW : RIM);
         if (selected) box(fb, 20, y, 5, height, ORANGE);
-        label(fb, 36, text_y, menu->labels[i], selected ? INK : WHITE, 2);
+        const char *text = menu->labels[i];
+        char shortened[33];
+        if (menu->scroll_thumb.h && strlen(text) > sizeof shortened-1) {
+            memcpy(shortened, text, sizeof shortened-3);
+            memcpy(shortened+sizeof shortened-3, "..", 3);
+            text = shortened;
+        }
+        label(fb, menu->scroll_thumb.h ? 30 : 36, text_y, text, selected ? INK : WHITE, 2);
         if (menu->values[i])
             label(fb, 314, text_y, menu->values[i], selected ? NAVY : PAPER, 2);
+    }
+    if (menu->scroll_thumb.h) {
+        struct Rect thumb = menu->scroll_thumb;
+        box(fb, MENU_SCROLL_X, MENU_ROW_TOP, MENU_SCROLL_W, MENU_SCROLL_H, INK);
+        box(fb, thumb.x+2, thumb.y, thumb.w-4, thumb.h, menu->scrolling ? ORANGE : YELLOW);
+        for (int y = -8; y <= 8; y += 8)
+            box(fb, thumb.x+8, (int)(thumb.y+thumb.h/2)+y, thumb.w-16, 2, INK);
     }
     if (menu->status) {
         box(fb, 20, 688, 440, 46, INK);

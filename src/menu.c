@@ -78,6 +78,7 @@ void menu_open(struct Menu *menu, bool running, bool touch_down)
     menu->screen = MENU_HOME;
     menu->selected = menu->first = 0;
     menu->waiting = false;
+    menu->scrolling = false;
     menu->touch_down = touch_down;
     menu->running = running;
     menu->status = NULL;
@@ -165,6 +166,7 @@ static void select_screen(struct Menu *menu, enum MenuScreen screen)
 {
     menu->screen = screen;
     menu->selected = menu->first = 0;
+    menu->scrolling = false;
     menu->status = NULL;
     menu->calibration_step = 0;
     if (screen == MENU_ROMS) {
@@ -174,7 +176,7 @@ static void select_screen(struct Menu *menu, enum MenuScreen screen)
         } else if (!menu->library.count) {
             menu->status = "ADD ROMS TO SD /ROMS/PICO";
         } else if (menu->library.more) {
-            menu->status = "FIRST 48 ROMS";
+            menu->status = "FIRST 256 ROMS";
         } else {
             menu->status = menu->library.legacy ? "SD /ROMS" : "SD /ROMS/PICO";
         }
@@ -187,6 +189,35 @@ static void select_screen(struct Menu *menu, enum MenuScreen screen)
 void menu_open_library(struct Menu *menu)
 {
     select_screen(menu, MENU_ROMS);
+}
+
+struct Rect menu_scroll_thumb(unsigned count, unsigned first)
+{
+    const unsigned height = MENU_SCROLL_H * MENU_ROWS / count;
+    const unsigned y = (MENU_SCROLL_H-height) * first / (count-MENU_ROWS);
+    return (struct Rect){MENU_SCROLL_X, MENU_ROW_TOP+y, MENU_SCROLL_W, height};
+}
+
+static bool scroll_roms(struct Menu *menu, unsigned count, struct Touch touch, bool tap)
+{
+    if (!touch.down) menu->scrolling = false;
+    if (tap && touch.pos.x >= MENU_SCROLL_X && touch.pos.x < MENU_SCROLL_X+MENU_SCROLL_W &&
+        touch.pos.y >= MENU_ROW_TOP && touch.pos.y < MENU_ROW_TOP+MENU_SCROLL_H) {
+        const struct Rect thumb = menu_scroll_thumb(count, menu->first);
+        menu->scrolling = true;
+        menu->scroll_grab = touch.pos.y >= thumb.y && touch.pos.y < thumb.y+thumb.h
+                           ? touch.pos.y-thumb.y : thumb.h/2;
+        if (touch.pos.y >= thumb.y && touch.pos.y < thumb.y+thumb.h) return true;
+    }
+    if (!menu->scrolling) return false;
+    const unsigned travel = MENU_SCROLL_H - menu_scroll_thumb(count, 0).h;
+    int y = (int)touch.pos.y - MENU_ROW_TOP - (int)menu->scroll_grab;
+    if (y < 0) y = 0;
+    if ((unsigned)y > travel) y = travel;
+    menu->first = ((unsigned)y * (count-MENU_ROWS) + travel/2) / travel;
+    if (menu->selected < menu->first) menu->selected = menu->first;
+    if (menu->selected >= menu->first+MENU_ROWS) menu->selected = menu->first+MENU_ROWS-1;
+    return true;
 }
 
 static void rebind(struct Menu *menu, unsigned key)
@@ -244,9 +275,12 @@ enum MenuAction menu_input(struct Menu *menu, KeyMask presses, struct Touch touc
     }
     unsigned count = menu_count(menu);
     if (!count) return MENU_STAY;
+    const bool library = menu->screen == MENU_ROMS;
+    const bool scrollbar = library && count > MENU_ROWS;
+    if (scrollbar && scroll_roms(menu, count, touch, tap)) return MENU_STAY;
     bool choose = (presses & KEY_RED) != 0;
     unsigned step = menu->screen == MENU_HOME ? MENU_HOME_STEP : MENU_ROW_STEP;
-    if (tap && touch.pos.x >= 20 && touch.pos.x < 460 &&
+    if (tap && touch.pos.x >= 20 && touch.pos.x < (scrollbar ? MENU_SCROLL_X : 460) &&
         touch.pos.y >= MENU_ROW_TOP && touch.pos.y < MENU_ROW_TOP+count*step && touch.pos.y < MENU_ROW_TOP+MENU_ROWS*step) {
         unsigned row = (touch.pos.y - MENU_ROW_TOP)/step;
         if (menu->first + row < count) {
@@ -258,13 +292,22 @@ enum MenuAction menu_input(struct Menu *menu, KeyMask presses, struct Touch touc
     bool next = tap && touch.pos.y >= 772 && touch.pos.x >= 319;
     if ((presses & KEY_UP) && menu->selected) --menu->selected;
     if ((presses & KEY_DOWN) && menu->selected+1 < count) ++menu->selected;
-    if (menu->screen == MENU_ROMS) {
-        if (prev || (presses & KEY_LEFT))
-            menu->selected = menu->first >= MENU_ROWS ? menu->first-MENU_ROWS : 0;
-        if ((next || (presses & KEY_RIGHT)) && menu->first+MENU_ROWS < count)
-            menu->selected = menu->first+MENU_ROWS;
+    if (library) {
+        if (prev || (presses & KEY_LEFT)) {
+            menu->first = menu->first >= MENU_ROWS ? menu->first-MENU_ROWS : 0;
+            menu->selected = menu->first;
+        }
+        if ((next || (presses & KEY_RIGHT)) && menu->first+MENU_ROWS < count) {
+            menu->first += MENU_ROWS;
+            if (menu->first > count-MENU_ROWS) menu->first = count-MENU_ROWS;
+            menu->selected = menu->first;
+        }
+        if (menu->selected < menu->first) menu->first = menu->selected;
+        if (menu->selected >= menu->first+MENU_ROWS)
+            menu->first = menu->selected-MENU_ROWS+1;
+    } else {
+        menu->first = menu->selected / MENU_ROWS * MENU_ROWS;
     }
-    menu->first = menu->selected / MENU_ROWS * MENU_ROWS;
     if (menu->screen == MENU_AUDIO && menu->selected == AUDIO_VOLUME_ROW) {
         const unsigned route = menu->settings.route;
         uint8_t *level = &menu->settings.level[route];

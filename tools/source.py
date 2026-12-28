@@ -7,6 +7,8 @@ from zipfile import ZIP_DEFLATED, ZipFile
 PORT = (
     "README.md", "Makefile", "uEnv.txt", "LICENSE", "NOTICE", "docs/*", "assets/*",
     "patches/*", "src/*", "tools/*.c", "tools/*.py", "tools/*.sh", "tests/*.c", "tests/*.py",
+    "demos/pico-signal-relay/Makefile", "demos/pico-signal-relay/README.md",
+    "demos/pico-signal-relay/src/*.c", "demos/pico-signal-relay/tools/*.py",
 )
 CORE = ("AUTHORS", "COPYING", "pico", "cpu", "platform/common/upscale.h", "platform/common/input_pico.h")
 SUBMODULES = ("cpu/cyclone", "pico/sound/emu2413")

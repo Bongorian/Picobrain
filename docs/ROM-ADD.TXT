@@ -13,9 +13,10 @@ SDカードの構成
     PICO/
       Pico Spectrum.BIN  ROM
       Pico Spectrum.PBK  オプションの絵本
-  ROM-ADD.TXT            この案内
+  PICO5X/ROM-ADD.TXT     この案内
 
-ROMはZIPから取り出して PICO に直接置きます。一覧は最大48件です。
+ROMはZIPから取り出して PICO に直接置きます。一覧は最大256件です。
+右端のバーをペンでドラッグすると、一覧を上下に送れます。
 長い英数字の名前は先頭35文字まで、日本語などはFATの短縮名で表示します。
 絵本の作り方はPicobrainのREADMEにあります。
 従来の絵本付きPCO1パックも PICO に置いて選べます。

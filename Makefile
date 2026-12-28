@@ -117,7 +117,7 @@ build/brain.zImage: build/brain.elf
 sd: build/brain.zImage build/DEMO.BIN build/PICO-SRC.ZIP
 	python3 tools/card.py "$(BRAIN_BOOT)" build/Picobrain-SD.img
 
-build/PICO-SRC.ZIP: Makefile README.md LICENSE NOTICE uEnv.txt $(wildcard assets/* docs/* patches/* src/* tools/*.* tests/*.*)
+build/PICO-SRC.ZIP: Makefile README.md LICENSE NOTICE uEnv.txt $(wildcard assets/* docs/* patches/* src/* tools/*.* tests/*.* demos/pico-signal-relay/*.* demos/pico-signal-relay/Makefile demos/pico-signal-relay/src/* demos/pico-signal-relay/tools/*.py)
 	@mkdir -p $(@D)
 	python3 tools/source.py "$(PICO)" $@
 

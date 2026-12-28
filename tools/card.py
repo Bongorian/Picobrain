@@ -7,13 +7,8 @@ import struct
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
-from zipfile import ZipFile
+from coexist import BOOT_PATH, install_boot
 
-BOOT_FILES = (
-    "loader/gen3_5.bin", "imx28-pwsh5.dtb", "SOURCES.ZIP",
-    "licenses/opener.txt", "licenses/lilo.txt", "licenses/gpl-2.txt",
-)
-APP = ("AppMain.exe", "AppMain_.exe", "AppMain.cfg", "index.din", "BrainLILO.dll", "BrainLILODrv.dll")
 LBA, SECTORS = 2048, 131072
 SAVE_LBA, SAVE_SECTORS = LBA + SECTORS, 2048
 
@@ -26,23 +21,12 @@ def card_image(boot, output):
     with TemporaryDirectory(dir=output.parent) as directory:
         work = Path(directory)
         root = work / "card"
-        with ZipFile(boot) as archive:
-            for name in BOOT_FILES:
-                target = root / name
-                target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_bytes(archive.read(name))
-            for name in APP:
-                target = root / "アプリ" / "Picobrain" / name
-                target.parent.mkdir(parents=True, exist_ok=True)
-                # The PW-SH5 stock app menu rejected a resource-modified AppMain.exe.
-                target.write_bytes(archive.read("アプリ/binar-y/" + name))
-
-        shutil.copyfile("build/brain.zImage", root / "brain.zImage")
-        shutil.copyfile("assets/Picobrain.ico", root / "Picobrain.ico")
-        shutil.copyfile("uEnv.txt", root / "uEnv.txt")
-        shutil.copyfile("README.md", root / "PICO.TXT")
-        shutil.copyfile("docs/ROM-ADD.TXT", root / "ROM-ADD.TXT")
-        shutil.copyfile("build/PICO-SRC.ZIP", root / "PICO-SRC.ZIP")
+        install_boot(boot, root, Path("uEnv.txt"), Path("build/brain.zImage"))
+        folder = root / BOOT_PATH
+        shutil.copyfile("assets/Picobrain.ico", folder / "Picobrain.ico")
+        shutil.copyfile("README.md", folder / "PICO.TXT")
+        shutil.copyfile("docs/ROM-ADD.TXT", folder / "ROM-ADD.TXT")
+        shutil.copyfile("build/PICO-SRC.ZIP", folder / "PICO-SRC.ZIP")
         pico = root / "ROMS" / "PICO"
         pico.mkdir(parents=True)
         shutil.copyfile("build/DEMO.BIN", pico / "Pico Diagnostic Demo.BIN")

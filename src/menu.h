@@ -16,10 +16,13 @@ enum MenuAction { MENU_STAY, MENU_RESUME, MENU_ROM_SELECTED, MENU_SAVE_SLOT,
                   MENU_LOAD_SLOT, MENU_RESET_GAME, MENU_TEST_TONE };
 
 enum { MENU_ROWS = 10, MENU_ROW_TOP = 132, MENU_ROW_STEP = 54, MENU_HOME_STEP = 60 };
+enum { MENU_SCROLL_X = 430, MENU_SCROLL_W = 30,
+       MENU_SCROLL_H = MENU_ROWS * MENU_ROW_STEP - 6 };
 struct Menu {
     enum MenuScreen screen;
     unsigned selected, first, calibration_step;
-    bool waiting, running, card_readable, touch_down;
+    bool waiting, running, card_readable, touch_down, scrolling;
+    unsigned scroll_grab;
     const char *status;
     const char *cartridge;
     struct Settings settings;
@@ -32,6 +35,7 @@ void menu_open_library(struct Menu *menu);
 void menu_open(struct Menu *menu, bool running, bool touch_down);
 enum MenuAction menu_input(struct Menu *menu, KeyMask presses, struct Touch touch);
 unsigned menu_count(const struct Menu *menu);
+struct Rect menu_scroll_thumb(unsigned count, unsigned first);
 const char *menu_title(const struct Menu *menu);
 const char *menu_label(const struct Menu *menu, unsigned index);
 const char *menu_value(const struct Menu *menu, unsigned index);

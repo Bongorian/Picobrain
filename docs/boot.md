@@ -2,8 +2,8 @@
 
 ## SDからの起動
 
-1. 純正メニューがSD上の `アプリ/Picobrain/AppMain.exe` を起動します。純正メニューで起動できるよう、exeopenerは元のバイナリを使います。[Picobrainのアイコン](../assets/Picobrain.ico) はSDのルートに置き、起動画面にも同じ図柄を表示します。BrainLILOとPW-SH5用U-Bootの起動手順は [binar-yの起動部品](https://github.com/Bongorian/binar-y/blob/main/docs/boot-sources.md) を使用します。
-2. U-Bootが `uEnv.txt` を読み、起動オプションを設定してファームウェアを読み込みます。
+1. 純正メニューがSD上の `アプリ/Picobrain/AppMain.exe` を起動します。純正メニューで起動できるよう、exeopenerは元のバイナリを使います。[Picobrainのアイコン](../assets/Picobrain.ico) はSDの `PICO5X/` に置き、起動画面にも同じ図柄を表示します。BrainLILOとPW-SH5用U-Bootの起動手順は [binar-yの起動部品](https://github.com/Bongorian/binar-y/blob/main/docs/boot-sources.md) を使用します。
+2. PicobrainのU-Bootが `PBC5.txt` を読み、`PICO5X/brain.zImage` を起動します。BrainLILOのドライバーには専用の `PBC` 接頭辞を使い、他のアプリと別々に登録します。
 3. ARMのエントリはDTBでPW-SH5を判定し、LCDを初期化して起動画面を表示します。ファームウェアはFAT32と保存領域を確認し、ROMライブラリを表示します。
 4. ROMを選ぶと対応する絵本と一緒にRAMへ読み込みます。ROM、絵本、リセットベクタの検証に成功した後でカートリッジを切り替えます。二つのバッファーを交互に使い、読み込み失敗時は元のカートリッジと絵本に戻れます。
 
@@ -16,7 +16,7 @@
 | `0x43800000` | 旧診断パック用領域 |
 | `0x44000000`、`0x44800000` | ROMライブラリから読み込んだROMと絵本の交互バッファー |
 
-配布時の `pico_autorun=0` では、SD直下に従来の `STORY.BIN` があってもライブラリから始まります。`pico_autorun=1` を明示すると、旧パックを使う診断起動が有効になります。
+配布時の `pico_autorun=0` では、`PICO5X/` に従来の `STORY.BIN` があってもライブラリから始まります。`pico_autorun=1` を明示すると、旧パックを使う診断起動が有効になります。
 
 ## 読み込みと画面転送
 
@@ -32,7 +32,7 @@ ROMはワード単位で変換し、直後の64 KiBバンク境界までの余�
 
 ARM926試験では、初期画面を除いた自作診断ROMのゲームフレーム25枚と入力による更新で、合計9,930,528バイトの画素データを転送しました。全画面転送25回分は20,496,000バイトです。
 
-LCDIFがバスエラーを返すか、転送が100 ms経過しても完了しなければ、再初期化して全画面転送へ切り替えます。カードの `uEnv.txt` に `fullframes=1` を設定すると、起動時から全画面転送を選べます。
+LCDIFがバスエラーを返すか、転送が100 ms経過しても完了しなければ、再初期化して全画面転送へ切り替えます。カードの `PBC5.txt` に `fullframes=1` を設定すると、起動時から全画面転送を選べます。
 
 ## SDへの保存
 
@@ -93,7 +93,7 @@ ARM命令数から48 MIPS相当の時刻を進めるモデルで、VJ Machineの
 
 ### v0.6.0のRAMキャッシュと音声タイミング
 
-v0.6.0以降の `uEnv.txt` で `fastmem=1` にすると、CPUが使うRAMにARM926のデータキャッシュを有効にできます。LCDと音声のDMA領域はキャッシュ対象から外しています。従来の `uEnv.txt` ではキャッシュなしで起動します。初期値は `fastmem=0` です。[ARM926EJ-Sの技術資料](https://documentation-service.arm.com/static/5e8e3d1088295d1e18d3a9b2)
+カードの `PBC5.txt` で `fastmem=1` にすると、CPUが使うRAMにARM926のデータキャッシュを有効にできます。LCDと音声のDMA領域はキャッシュ対象から外しています。従来の `uEnv.txt` ではキャッシュなしで起動します。初期値は `fastmem=0` です。[ARM926EJ-Sの技術資料](https://documentation-service.arm.com/static/5e8e3d1088295d1e18d3a9b2)
 
 キャッシュ切り替えの前にスプラッシュのLCD転送が完了するのを待ちます。ARM926EJ-Sのシステム制御レジスターを変更した後は、分岐で命令フェッチを切り替えます。v0.6.2で実機が止まった切り替え経路に、このコアの命令表にないCP15操作がありました。 [ARM926EJ-S Technical Reference Manualのキャッシュ操作とMMUの有効化](https://documentation-service.arm.com/static/5e8e3d1088295d1e18d3a9b2)
 
