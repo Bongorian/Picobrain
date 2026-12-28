@@ -2,6 +2,7 @@
 from pathlib import Path
 import struct
 import sys
+from zlib import crc32
 
 from unicorn import UC_HOOK_CODE, UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE
 from unicorn.arm_const import UC_ARM_REG_LR, UC_ARM_REG_R0, UC_ARM_REG_R1
@@ -65,6 +66,10 @@ def sd_disk(pack, raw=None):
         struct.pack_into("<I", entry, 28, len(payload))
         directory[i*32:(i+1)*32] = entry
         chain(clusters)
+        if i == 0:
+            demo = bytearray(entry)
+            demo[:11] = b"DEMO    BIN"
+            root[32:64] = demo
         for j, cluster in enumerate(clusters):
             chunk = payload[512*j:512*(j+1)]
             sector(data+cluster-2)[:len(chunk)] = chunk
@@ -227,10 +232,16 @@ def page(value):
     return check
 
 
-def screen(trial):
-    assert portrait(trial.tv, 44, 16) == 0x0945, "native scaling did not leave a border"
-    assert portrait(trial.tv, 155, 126) != 0x0945, "native scaling lost game pixels"
-    assert trial.region == (0, 0, 854, 480), "full LCD refresh was not applied"
+def screen_in(region):
+    def screen(trial):
+        assert portrait(trial.tv, 44, 16) == 0x0945, "native scaling did not leave a border"
+        assert portrait(trial.tv, 155, 126) != 0x0945, "native scaling lost game pixels"
+        assert trial.region == region, trial.region
+    return screen
+
+
+native = screen_in((50, 80, 224, 320))
+full = screen_in((0, 0, 854, 480))
 
 
 def main(nm, boot):
@@ -240,7 +251,8 @@ def main(nm, boot):
         None, (315, 323), None,
         lambda trial: picture(Path("build/Picobrain-menu.png"), trial.tv),
         (140, 235), None, "E", None,
-        *keys("BDDEEDEBB"), screen,  # Native scale and full LCD refresh.
+        *keys("BDDEEBB"), native,  # Only the native game area is transferred.
+        *keys("BDDEDEBB"), full,
         *keys("BDDDE" + "D"*6 + "ECBB"),  # NEXT PAGE bound to C.
         *keys("X"), page(0), *keys("C"), page(1),
         *keys("BDDDDEE"),  # Save page 1.
@@ -255,15 +267,30 @@ def main(nm, boot):
     run(nm, boot, scenario=first)
     assert first.loads == 4 and first.resets == 1, (first.loads, first.resets)
     assert first.restores == [True, False], first.restores
-    assert first.writes > 500 and first.saved
+    assert first.saved and first.writes < 500, first.writes
+    # Simulate an older, dense bank alongside a newer sparse bank. Loading
+    # falls back to the dense bank after its newer sibling is corrupted.
+    legacy = disk[SAVE+5]
+    assert struct.unpack_from("<I", legacy)[0] == 0x32534250
+    size = struct.unpack_from("<I", legacy, 16)[0]
+    for block in range((size+511)//512):
+        word = struct.unpack_from("<I", legacy, 28+4*(block//32))[0]
+        if word & (1 << (block%32)):
+            disk[SAVE+6+block] = bytearray(512)
+    struct.pack_into("<I", legacy, 0, 0x31534250)
+    struct.pack_into("<I", legacy, 24, crc32(legacy[:24]))
+    legacy[28:] = bytes(512-28)
     disk[SAVE+5+321+1][80] ^= 1
     second = MenuTrial(disk, [
-        None, screen, *keys("X"), page(0), *keys("C"), page(1),
+        None, full, *keys("X"), page(0), *keys("C"), page(1),
         *keys("BDDDDD" + "EE"), page(1),  # Earlier bank after reboot.
     ], writing=False, expected=first.saved)
     run(nm, boot, scenario=second)
     assert second.restores == [True]
-    print("ARM926 menu, pen, fragmented ROMs, remapping, reset, and dual-bank SD persistence: OK")
+    fallback = MenuTrial(sd_disk(pack), [None]*7, writing=False)
+    run(nm, boot, mode="invalid", scenario=fallback)
+    assert fallback.loads == 1 and fallback.page == 0
+    print("ARM926 menu, pen, ROM fallback, fragment reads, remapping, reset, and SD persistence: OK")
 
 
 if __name__ == "__main__":

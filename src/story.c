@@ -97,18 +97,18 @@ struct Pen story_pen(struct Contact *contact, struct Touch touch)
     enum Surface surface = hit(touch.pos);
     if (touch.down && !contact->down)
         contact->surface = surface;
-    if (!touch.down || surface != contact->surface)
+    if (!touch.down)
         contact->surface = SURFACE_NONE;
     contact->down = touch.down;
-    if (contact->surface == SURFACE_NONE)
+    if (contact->surface == SURFACE_NONE || surface != contact->surface)
         return (struct Pen){0};
 
     const bool book = contact->surface == SURFACE_BOOK;
     unsigned x = touch.pos.x - (book ? BOOK_X : PAD_X);
     unsigned y = touch.pos.y - (book ? BOOK_Y : PAD_Y);
     return (struct Pen){
-        0x03c + x * 319 / ((book ? BOOK_W : PAD_W) - 1),
-        (book ? 0x2f8 : 0x1fc) + y * 223 / ((book ? BOOK_H : PAD_H) - 1),
+        0x03c + x * (0x17c - 0x03c) / ((book ? BOOK_W : PAD_W) - 1),
+        (book ? 0x2f8 : 0x1fc) + y * (book ? 223 : 0x2f7 - 0x1fc) / ((book ? BOOK_H : PAD_H) - 1),
         true,
     };
 }

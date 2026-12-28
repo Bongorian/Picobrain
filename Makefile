@@ -15,9 +15,7 @@ WARNING := -Wall -Wextra -Werror
 
 CORE := pico/pico.c pico/sek.c pico/z80if.c pico/memory.c pico/videoport.c pico/draw.c \
         pico/draw2.c pico/mode4.c pico/misc.c pico/eeprom.c pico/pico/pico.c \
-        pico/pico/memory.c pico/pico/xpcm.c pico/sound/sound.c pico/sound/mix.c \
-        pico/sound/resampler.c pico/sound/sn76496.c pico/sound/ym2612.c \
-        pico/sound/ym2413.c
+        pico/pico/memory.c pico/pico/xpcm.c pico/sound/sn76496.c pico/sound/ym2612.c
 CORE_ASM := pico/m68kif_cyclone.s cpu/cyclone/tools/idle.s
 CORE_OBJECTS := $(addprefix build/core/,$(CORE:.c=.o) $(CORE_ASM:.s=.o)) build/core/Cyclone.o
 PORT_OBJECTS := $(patsubst src/%.c,build/%.o,$(wildcard src/*.c)) build/start.o build/boot-mark.o
@@ -30,15 +28,6 @@ deps:
 build/core/%.o: $(PICO)/%.c Makefile src/core_trim.h
 	@mkdir -p $(@D)
 	$(ARM) $(CORE_CFLAGS) -c $< -o $@
-
-build/patched/pico/sound/sound.c: $(PICO)/pico/sound/sound.c patches/pico-skip-fm.patch
-	@mkdir -p $(@D)
-	tr -d '\015' < $< > $@
-	git apply --directory=build/patched patches/pico-skip-fm.patch
-
-build/core/pico/sound/sound.o: build/patched/pico/sound/sound.c Makefile src/core_trim.h
-	@mkdir -p $(@D)
-	$(ARM) $(CORE_CFLAGS) -iquote $(PICO)/pico/sound -c $< -o $@
 
 build/core/%.o: $(PICO)/%.s
 	@mkdir -p $(@D)

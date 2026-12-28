@@ -25,6 +25,8 @@ void view_background(uint16_t *fb, enum LaunchMode mode);
 void view_book(uint16_t *fb, const uint16_t *page, unsigned number);
 void view_pad(uint16_t *fb);
 void view_video(uint16_t *out, unsigned stride, const struct Video *source);
+struct Rect view_native_area(const struct Video *v);
+void view_video_native(uint16_t *out, const struct Video *v);
 void view_video_scaled(uint16_t *out, unsigned stride, const struct Video *source,
                        enum DisplayMode mode);
 struct Rect view_cursor_clear(uint16_t *fb, struct Cursor *cursor);

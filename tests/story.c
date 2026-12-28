@@ -51,12 +51,12 @@ int main(void)
     t.pos.y = PAD_Y;
     assert(!story_pen(&contact, t).down);
     t.pos.y = BOOK_Y;
-    assert(!story_pen(&contact, t).down);
+    assert(story_pen(&contact, t).down);
     t.down = false;
     assert(!story_pen(&contact, t).down);
     t = (struct Touch){{PAD_X+PAD_W-1, PAD_Y+PAD_H-1}, true};
     pen = story_pen(&contact, t);
-    assert(pen.down && pen.x == 0x03c+319 && pen.y == 0x1fc+223);
+    assert(pen.down && pen.x == 0x17c && pen.y == 0x2f7);
     assert(page_move(0, KEY_PREV) == 0 && page_move(1, KEY_PREV) == 0);
     assert(page_move(0, KEY_NEXT) == 1 && page_move(6, KEY_NEXT) == 6);
     assert(page_move(3, KEY_PREV | KEY_NEXT) == 3);

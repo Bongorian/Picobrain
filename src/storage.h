@@ -17,6 +17,7 @@ uint32_t data_crc(const void *data, size_t size);
 bool storage_mount(void);
 bool storage_library(struct Library *list);
 bool storage_rom(const struct RomEntry *entry, struct Story *story);
+bool storage_demo(struct Story *story);
 void storage_keep_rom(void);
 bool storage_ready(void);
 bool storage_save(unsigned slot, uint32_t rom_crc, uint32_t rom_size,

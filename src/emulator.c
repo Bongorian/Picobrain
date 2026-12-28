@@ -4,7 +4,7 @@
 #include <pico/sound/sn76496.h>
 #include "storage.h"
 
-struct Video video = {.w = VIDEO_W, .h = 224};
+struct Video video;
 static int16_t samples[AUDIO_RATE / 50 + 4] __attribute__((aligned(16)));
 static const size_t cartridge_limit = 0x400000;
 static uint8_t *const cartridge = (uint8_t *)0x42800000;
@@ -39,11 +39,18 @@ bool emulator_load(const uint8_t *rom, size_t length)
     const unsigned words = length & ~3u;
     const unsigned mapped = (padded + M68K_BANK_SIZE - 1) & ~(M68K_BANK_SIZE - 1);
     memset(cartridge + words, 0xff, mapped + 4 - words);
-    for (unsigned i = 0; i < words; i += 4) {
-        uint32_t value;
-        __builtin_memcpy(&value, rom + i, sizeof value);
-        value = ((value & 0x00ff00ff) << 8) | ((value & 0xff00ff00) >> 8);
-        __builtin_memcpy(cartridge + i, &value, sizeof value);
+    if ((uintptr_t)rom & 3) {
+        for (unsigned i = 0; i < words; i += 2) {
+            cartridge[i] = rom[i+1];
+            cartridge[i+1] = rom[i];
+        }
+    } else {
+        const uint32_t *source = __builtin_assume_aligned(rom, 4);
+        uint32_t *destination = (uint32_t *)cartridge;
+        for (unsigned i = 0; i < words/4; ++i) {
+            uint32_t value = source[i];
+            destination[i] = ((value & 0x00ff00ff) << 8) | ((value >> 8) & 0x00ff00ff);
+        }
     }
     for (unsigned i = words; i < length; ++i)
         cartridge[i ^ 1] = rom[i];
@@ -52,6 +59,7 @@ bool emulator_load(const uint8_t *rom, size_t length)
     cartridge[padded + 2] = 0xfe;
     cartridge[padded + 3] = 0xff;
 
+    emu_video_mode_change(0, 224, 0, VIDEO_W);
     PicoIn.sndRate = AUDIO_RATE;
     PicoIn.sndOut = samples;
     PicoIn.writeSound = write_sound;

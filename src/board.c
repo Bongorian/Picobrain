@@ -51,7 +51,11 @@ bool model_is_sh5(const void *data, size_t available)
 
 enum { RUN = 1, CLOCK_GATE = 1u << 30, SOFT_RESET = 1u << 31, LCD_TIMEOUT = 100000 };
 static uint32_t command_buffer[16] __attribute__((aligned(64)));
-static uint16_t window_pixels[LCD_W * LCD_H] __attribute__((aligned(64)));
+/* UI rectangles are below the game area. Reuse the packed video buffer
+   for these transfers once the preceding LCD DMA has completed. */
+enum { PARTIAL_PIXELS = PORTRAIT_W * (PORTRAIT_H - 312) };
+uint16_t lcd_pixels[PARTIAL_PIXELS] __attribute__((aligned(64)));
+static uint32_t transfer_started;
 static struct Rect window;
 
 static void lcd_run(void)
@@ -128,6 +132,12 @@ bool lcd_ready(void)
     return !(MMIO(LCDIF) & RUN);
 }
 
+bool lcd_stalled(void)
+{
+    return (MMIO(LCDIF + 0x10) & (1u << 25)) ||
+           now_us() - transfer_started >= LCD_TIMEOUT;
+}
+
 static bool lcd_address(unsigned cmd, unsigned start, unsigned end)
 {
     const uint8_t data[] = {start >> 8, start & 255, end >> 8, end & 255};
@@ -164,6 +174,7 @@ static bool lcd_upload(const uint16_t *pixels, unsigned left, unsigned top,
     MMIO(LCDIF + 0x40) = (uintptr_t)pixels;
     MMIO(LCDIF + 0x50) = (uintptr_t)pixels;
     MMIO(LCDIF + 0x30) = (height << 16) | width;
+    transfer_started = now_us();
     lcd_run();
     return true;
 }
@@ -179,9 +190,10 @@ bool lcd_present(const uint16_t *framebuffer, struct Rect region)
     unsigned height = region.w;
     const uint16_t *pixels = framebuffer + top * LCD_W + left;
     if (width != LCD_W) {
+        if (width*height > PARTIAL_PIXELS) return false;
         for (unsigned i = 0; i < height; ++i)
-            memcpy(window_pixels + i * width, pixels + i * LCD_W, width * sizeof *pixels);
-        pixels = window_pixels;
+            memcpy(lcd_pixels + i * width, pixels + i * LCD_W, width * sizeof *pixels);
+        pixels = lcd_pixels;
     }
     return lcd_upload(pixels, left, top, width, height);
 }
@@ -250,9 +262,9 @@ enum { ADC_CHANNEL = 1u << 6, ADC_PLATES = 0xbf0000, DETECT = 1u << 23 };
 enum AdcPhase { DETECTING, SETTLE_X, SAMPLE_X, SETTLE_Y, SAMPLE_Y, RECHECK };
 static struct {
     enum AdcPhase phase;
-    uint32_t since;
+    uint32_t since, release_since;
     unsigned x, y;
-    bool initialized;
+    bool initialized, releasing;
     struct Touch touch;
 } pen;
 
@@ -288,14 +300,20 @@ struct Touch touch_read(const struct Story *story, uint32_t time)
     case RECHECK:
         if (age < 850) return pen.touch;
         if (!(MMIO(LRADC + 0x40) & 1)) {
-            pen.touch.down = false;
-            pen.phase = DETECTING;
-        } else if (pen.phase == RECHECK) {
-            pen.touch = (struct Touch){portrait_touch(story, pen.x, pen.y), true};
+            /* A resistive panel can briefly drop contact while the pen moves. */
+            if (pen.touch.down && !pen.releasing) pen.release_since = time;
+            pen.releasing = pen.touch.down && time-pen.release_since < 8000;
+            if (!pen.releasing) pen.touch.down = false;
             pen.phase = DETECTING;
         } else {
-            electrodes(0x050000);
-            pen.phase = SETTLE_X;
+            pen.releasing = false;
+            if (pen.phase == RECHECK) {
+                pen.touch = (struct Touch){portrait_touch(story, pen.x, pen.y), true};
+                pen.phase = DETECTING;
+            } else {
+                electrodes(0x050000);
+                pen.phase = SETTLE_X;
+            }
         }
         break;
     case SETTLE_X:
@@ -310,7 +328,7 @@ struct Touch touch_read(const struct Story *story, uint32_t time)
             if (age < 12000) return pen.touch;
             CLEAR(LRADC) = ADC_CHANNEL;
             electrodes(DETECT);
-            pen.touch.down = false;
+            pen.touch.down = pen.releasing = false;
             pen.phase = DETECTING;
             break;
         }

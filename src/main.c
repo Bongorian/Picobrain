@@ -5,7 +5,6 @@
 #include <string.h>
 
 static uint16_t framebuffer[LCD_W * LCD_H] __attribute__((aligned(64)));
-static uint16_t video_window[TV_W * TV_H] __attribute__((aligned(64)));
 static struct Story story;
 static struct Contact contact;
 static struct Cursor cursor;
@@ -75,9 +74,17 @@ void brain_main(unsigned zero, unsigned mach, uintptr_t dt)
     if (!lcd_present(framebuffer, view_screen)) return;
 
     struct Launch launch = bootstrap(&story);
-    bool running = launch.mode >= LAUNCH_DEMO;
     keys_init();
     menu_init(&menu);
+    if (launch.mode == LAUNCH_INVALID && menu.card_readable) {
+        struct Story demo;
+        if (storage_demo(&demo) && emulator_load(demo.rom, demo.rom_size)) {
+            story = demo;
+            storage_keep_rom();
+            launch.mode = LAUNCH_RECOVERY;
+        }
+    }
+    bool running = launch.mode >= LAUNCH_DEMO;
     menu.cartridge = launch.mode == LAUNCH_STORY ? "STORY.BIN" :
                      running ? "DIAGNOSTIC DEMO" : NULL;
     const bool forced_full = launch.full_refresh;
@@ -94,6 +101,7 @@ void brain_main(unsigned zero, unsigned mach, uintptr_t dt)
     bool suppress_keys = false, suppress_touch = false, touch_was_down = false;
     enum Surface shown_surface = SURFACE_NONE;
     struct Point shown_point = {0};
+    struct Rect deferred_ui = {0}, last_native = {0};
     uint32_t next_scan = now_us(), next_frame = next_scan, next_video = next_scan;
     uint32_t next_ui = next_scan;
     unsigned fps = running ? emulator_fps() : 60;
@@ -188,6 +196,7 @@ void brain_main(unsigned zero, unsigned mach, uintptr_t dt)
                 pending_frame = false;
                 contact = (struct Contact){0};
                 cursor.area = (struct Rect){0};
+                deferred_ui = last_native = (struct Rect){0};
                 shown_surface = SURFACE_NONE;
                 shown_page = page;
                 view_background(framebuffer, launch.mode);
@@ -230,16 +239,23 @@ void brain_main(unsigned zero, unsigned mach, uintptr_t dt)
             if (carry >= fps) { ++next_frame; carry -= fps; }
             if ((unsigned)lag >= 3 * frame_us) next_frame = now + frame_us;
         }
-        if (!lcd_ready()) continue;
+        if (!lcd_ready()) {
+            if (lcd_stalled()) {
+                if (!recover_lcd(&launch.full_refresh)) return;
+                deferred_ui = (struct Rect){0};
+            }
+            continue;
+        }
 
         const enum Surface surface = pen.down ? contact.surface : SURFACE_NONE;
         const bool moved = surface != shown_surface || (surface != SURFACE_NONE &&
                            (shown_point.x != touch.pos.x || shown_point.y != touch.pos.y));
         const bool ui_due = (int32_t)(now - next_ui) >= 0 &&
                             (page != shown_page || moved || audible != shown_audio);
-        struct Rect dirty = {0};
+        struct Rect dirty = deferred_ui;
         if (ui_due) {
-            if (moved || page != shown_page) dirty = view_cursor_clear(framebuffer, &cursor);
+            if (moved || page != shown_page)
+                dirty = rect_union(dirty, view_cursor_clear(framebuffer, &cursor));
             if (page != shown_page) {
                 view_book(framebuffer, story.pages[page], page);
                 dirty = rect_union(dirty, view_spread);
@@ -258,19 +274,36 @@ void brain_main(unsigned zero, unsigned mach, uintptr_t dt)
             shown_point = touch.pos;
             next_ui = now + 16000;
         }
-        if (pending_frame && (!dirty.w || launch.full_refresh)) {
+        if (pending_frame && (!dirty.w || launch.full_refresh ||
+                              (int32_t)(now - next_video) >= (int32_t)frame_us)) {
             pending_frame = false;
             video_painted = true;
             next_video = now + (launch.full_refresh ? 33333 : frame_us);
             if (!launch.full_refresh) {
-                view_video_scaled(video_window, TV_H, &video, menu.settings.display);
-                if (!lcd_present_packed(video_window, view_tv) && !recover_lcd(&launch.full_refresh))
-                    return;
+                struct Rect area = view_tv;
+                if (menu.settings.display == DISPLAY_NATIVE) {
+                    struct Rect native = view_native_area(&video);
+                    /* Update the full window on mode changes to clear old borders. */
+                    if (native.w == last_native.w && native.h == last_native.h &&
+                        native.w && native.h && !((native.y | native.h) & 1))
+                        area = native;
+                    last_native = native;
+                }
+                if (area.w == view_tv.w)
+                    view_video_scaled(lcd_pixels, TV_H, &video, menu.settings.display);
+                else
+                    view_video_native(lcd_pixels, &video);
+                deferred_ui = dirty;
+                if (!lcd_present_packed(lcd_pixels, area)) {
+                    if (!recover_lcd(&launch.full_refresh)) return;
+                    deferred_ui = (struct Rect){0};
+                }
                 continue;
             }
             paint_tv_in_frame();
             dirty = rect_union(dirty, view_tv);
         }
         if (dirty.w && !present(dirty, &launch.full_refresh)) return;
+        deferred_ui = (struct Rect){0};
     }
 }

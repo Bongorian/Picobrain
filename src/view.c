@@ -17,9 +17,20 @@ extern const uint16_t boot_mark[128][128];
 static void box(uint16_t *fb, unsigned x, unsigned y, unsigned w, unsigned h, uint16_t color)
 {
     uint16_t *start = fb + landscape_index(x + w - 1, y);
+    const uint32_t pair = (uint32_t)color << 16 | color;
     for (unsigned col = 0; col < w; ++col) {
         uint16_t *row = start + (size_t)col * LCD_W;
-        for (unsigned i = 0; i < h; ++i) row[i] = color;
+        unsigned length = h;
+        if (length && ((uintptr_t)row & 2)) {
+            *row++ = color;
+            --length;
+        }
+        if (length >= 2) {
+            uint16_t *aligned = __builtin_assume_aligned(row, 4);
+            for (unsigned i = 0; i+1 < length; i += 2)
+                __builtin_memcpy(aligned + i, &pair, sizeof pair);
+        }
+        if (length & 1) row[length-1] = color;
     }
 }
 
@@ -190,47 +201,79 @@ void view_cursor_draw(uint16_t *fb, struct Cursor *cursor, struct Point p, enum 
     }
 }
 
-void view_video_scaled(uint16_t *out, unsigned stride, const struct Video *v,
-                       enum DisplayMode mode)
+static void video_rows(uint16_t *out, unsigned stride, const uint16_t *xs,
+                       const uint16_t *const *rows, unsigned width, unsigned height)
 {
-    /* Rotated LCD rows remain contiguous writes. Rebuild the mapping when
-       the cartridge changes resolution or a display setting changes. */
-    static unsigned ax, ay, aw, ah, left, top, width, height;
-    static enum DisplayMode previous;
-    static uint16_t source_x[TV_W], source_y[TV_H];
-    if (!v->w || !v->h) return;
-    if (ax != v->x || ay != v->y || aw != v->w || ah != v->h || previous != mode) {
-        ax = v->x; ay = v->y; aw = v->w; ah = v->h;
-        previous = mode;
-        width = mode == DISPLAY_NATIVE ? aw : TV_W;
-        height = mode == DISPLAY_NATIVE ? ah : TV_H;
-        left = (TV_W-width)/2;
-        top = (TV_H-height)/2;
-        unsigned crop_x = mode == DISPLAY_ZOOM ? aw/20 : 0;
-        unsigned crop_y = mode == DISPLAY_ZOOM ? ah/20 : 0;
-        for (unsigned x = 0; x < width; ++x)
-            source_x[x] = ax + crop_x + (width-1-x)*(aw-2*crop_x)/width;
-        for (unsigned y = 0; y < height; ++y)
-            source_y[y] = ay + crop_y + y*(ah-2*crop_y)/height;
-    }
-    if (mode == DISPLAY_NATIVE) {
-        for (unsigned x = 0; x < TV_W; ++x, out += stride) {
-            for (unsigned y = 0; y < TV_H; ++y)
-                out[y] = x >= left && x < left+width && y >= top && y < top+height ?
-                    v->pixels[source_y[y-top]][source_x[x-left]] : INK;
-        }
-        return;
-    }
-    for (unsigned x = 0; x < TV_W; x += 4, out += 4*stride) {
-        unsigned a = source_x[x], b = source_x[x+1], c = source_x[x+2], d = source_x[x+3];
-        for (unsigned y = 0; y < TV_H; ++y) {
-            const uint16_t *row = v->pixels[source_y[y]];
+    unsigned x = 0;
+    for (; x+3 < width; x += 4, out += 4*stride) {
+        unsigned a = xs[x], b = xs[x+1], c = xs[x+2], d = xs[x+3];
+        for (unsigned y = 0; y < height; ++y) {
+            const uint16_t *row = rows[y];
             out[y] = row[a];
             out[stride+y] = row[b];
             out[2*stride+y] = row[c];
             out[3*stride+y] = row[d];
         }
     }
+    for (; x < width; ++x, out += stride) {
+        unsigned col = xs[x];
+        for (unsigned y = 0; y < height; ++y)
+            out[y] = rows[y][col];
+    }
+}
+
+struct Rect view_native_area(const struct Video *v)
+{
+    return (struct Rect){TV_X + (TV_W-v->w)/2, TV_Y + (TV_H-v->h)/2, v->w, v->h};
+}
+
+static void video_map(uint16_t *out, unsigned stride, const struct Video *v,
+                      enum DisplayMode mode, bool packed)
+{
+    static unsigned ax, ay, aw, ah;
+    static enum DisplayMode previous;
+    static const struct Video *source;
+    static uint16_t source_x[TV_W];
+    static const uint16_t *rows[TV_H];
+    unsigned width = mode == DISPLAY_NATIVE ? v->w : TV_W;
+    unsigned height = mode == DISPLAY_NATIVE ? v->h : TV_H;
+    if (!width || !height || !v->w || !v->h) return;
+    if (source != v || ax != v->x || ay != v->y || aw != v->w || ah != v->h || previous != mode) {
+        ax = v->x; ay = v->y; aw = v->w; ah = v->h;
+        source = v;
+        previous = mode;
+        unsigned crop_x = mode == DISPLAY_ZOOM ? aw/20 : 0;
+        unsigned crop_y = mode == DISPLAY_ZOOM ? ah/20 : 0;
+        for (unsigned x = 0; x < width; ++x)
+            source_x[x] = ax + crop_x + (width-1-x)*(aw-2*crop_x)/width;
+        for (unsigned y = 0; y < height; ++y)
+            rows[y] = v->pixels[ay + crop_y + y*(ah-2*crop_y)/height];
+    }
+    if (mode == DISPLAY_NATIVE && !packed) {
+        unsigned left = (TV_W-width+1)/2, top = (TV_H-height)/2;
+        for (unsigned x = 0; x < TV_W; ++x) {
+            uint16_t *column = out + stride*x;
+            if (x < left || x >= left+width) {
+                for (unsigned y = 0; y < TV_H; ++y) column[y] = INK;
+            } else {
+                for (unsigned y = 0; y < top; ++y) column[y] = INK;
+                for (unsigned y = top+height; y < TV_H; ++y) column[y] = INK;
+            }
+        }
+        out += stride*left + top;
+    }
+    video_rows(out, stride, source_x, rows, width, height);
+}
+
+void view_video_scaled(uint16_t *out, unsigned stride, const struct Video *v,
+                       enum DisplayMode mode)
+{
+    video_map(out, stride, v, mode, false);
+}
+
+void view_video_native(uint16_t *out, const struct Video *v)
+{
+    video_map(out, v->h, v, DISPLAY_NATIVE, true);
 }
 
 void view_video(uint16_t *out, unsigned stride, const struct Video *v)

@@ -29,6 +29,8 @@ bool wait_clear(uint32_t address, uint32_t mask, unsigned timeout);
 bool model_is_sh5(const void *data, size_t available);
 bool lcd_init(void);
 bool lcd_ready(void);
+bool lcd_stalled(void);
+extern uint16_t lcd_pixels[];
 bool lcd_present(const uint16_t *framebuffer, struct Rect region);
 bool lcd_present_packed(const uint16_t *pixels, struct Rect region);
 void keys_init(void);

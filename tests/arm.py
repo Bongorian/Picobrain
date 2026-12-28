@@ -145,7 +145,7 @@ def run(nm, boot=None, mode="demo", model=5, force_full=False, lcd_fault=False, 
                 setreg(alias_base, before | value if address & 15 == 4 else before & ~value)
 
         if address == LCD + 4 and value & (1 << 31):
-            setreg(LCD, reg(LCD) | (1 << 30))
+            setreg(LCD, (reg(LCD) & ~1) | (1 << 30))
         if address == ADC + 4 and value & 64:
             touch = input_state()[2]
             if touch:
@@ -175,7 +175,7 @@ def run(nm, boot=None, mode="demo", model=5, force_full=False, lcd_fault=False, 
             region = (left, top, width, height)
             raw = bytes(cpu.mem_read(pointer, width*height*2))
             if region == TV_WINDOW:
-                assert pointer == addresses["video_window"]
+                assert pointer == addresses["lcd_pixels"]
             for y in range(height):
                 start = ((top+y)*W+left)*2
                 panel[start:start+width*2] = raw[y*width*2:(y+1)*width*2]
@@ -193,7 +193,9 @@ def run(nm, boot=None, mode="demo", model=5, force_full=False, lcd_fault=False, 
             if region != TV_WINDOW and not ((force_full or lcd_fault) and len(raw) == FULL_BYTES):
                 totals["ui"] += len(raw)
                 return
-            if lcd_fault and not frames:
+            if lcd_fault == "stuck" and not frames:
+                setreg(LCD, reg(LCD) | 1)
+            elif lcd_fault and not frames:
                 setreg(LCD+0x10, reg(LCD+0x10) | (1 << 25))
             totals["video"] += len(raw)
             frame = bytes(panel)
@@ -280,5 +282,6 @@ if __name__ == "__main__":
     run(nm, boot, mode="fallback")
     run(nm, boot, mode="story", force_full=True)
     run(nm, boot, mode="story", lcd_fault=True)
+    run(nm, boot, mode="story", lcd_fault="stuck")
     run(nm, boot, mode="empty", model=4)
     print("ARM926 bootstrap, LCD, cartridge recovery, pen, page and Pico-only sound (NTSC/PAL): OK")

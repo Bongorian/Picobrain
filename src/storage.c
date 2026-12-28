@@ -3,7 +3,8 @@
 #include <string.h>
 
 enum { SAVE_SECTORS = 2048, BANK_SECTORS = 1 + STATE_LIMIT/512 };
-enum { JOURNAL_MAGIC = 0x31534250, CARD_ID = 0x5049434f };
+enum { JOURNAL_MAGIC = 0x31534250, SPARSE_MAGIC = 0x32534250, CARD_ID = 0x5049434f };
+enum { MAP_WORDS = (STATE_LIMIT/512 + 31)/32 };
 _Static_assert(5 + STATE_SLOTS*2*BANK_SECTORS <= SAVE_SECTORS, "save partition overflow");
 
 static struct {
@@ -103,7 +104,8 @@ static uint32_t entry_cluster(const uint8_t *entry)
     return ((u16(entry+20) << 16) | u16(entry+26)) & 0x0fffffff;
 }
 
-static bool directory(uint32_t cluster, struct Library *list, uint32_t *roms)
+static bool directory(uint32_t cluster, struct Library *list, uint32_t *roms,
+                      struct RomEntry *demo)
 {
     for (unsigned visited = 0; visited < 64 && valid_cluster(cluster); ++visited) {
         for (unsigned i = 0; i < fs.per_cluster; ++i) {
@@ -112,8 +114,13 @@ static bool directory(uint32_t cluster, struct Library *list, uint32_t *roms)
                 const uint8_t *e = sector.bytes + off;
                 if (!e[0]) return true;
                 if (e[0] == 0xe5 || e[0] == '.' || (e[11] & 0x0e)) continue;
+                if (demo && !(e[11] & 0x10) && !memcmp(e, "DEMO    BIN", 11)) {
+                    demo->cluster = entry_cluster(e);
+                    demo->size = u32(e+28);
+                    return valid_cluster(demo->cluster);
+                }
                 if (!list) {
-                    if ((e[11] & 0x10) && !memcmp(e, "ROMS       ", 11)) {
+                    if (roms && (e[11] & 0x10) && !memcmp(e, "ROMS       ", 11)) {
                         *roms = entry_cluster(e);
                         return valid_cluster(*roms);
                     }
@@ -151,8 +158,8 @@ bool storage_library(struct Library *list)
     list->count = 0;
     list->more = false;
     uint32_t roms = 0;
-    return fs.root && directory(fs.root, NULL, &roms) &&
-           (!roms || directory(roms, list, NULL));
+    return fs.root && directory(fs.root, NULL, &roms, NULL) &&
+           (!roms || directory(roms, list, NULL, NULL));
 }
 
 bool storage_rom(const struct RomEntry *entry, struct Story *story)
@@ -184,6 +191,13 @@ bool storage_rom(const struct RomEntry *entry, struct Story *story)
     return true;
 }
 
+bool storage_demo(struct Story *story)
+{
+    struct RomEntry demo = {0};
+    return fs.root && directory(fs.root, NULL, NULL, &demo) &&
+           demo.size && storage_rom(&demo, story);
+}
+
 void storage_keep_rom(void)
 {
     rom_buffer ^= 1;
@@ -191,6 +205,7 @@ void storage_keep_rom(void)
 
 struct Record {
     uint32_t magic, generation, rom_crc, rom_size, size, payload_crc, header_crc;
+    uint32_t zero_map[MAP_WORDS], map_crc;
 };
 
 bool storage_ready(void) { return fs.journal != 0; }
@@ -209,10 +224,14 @@ static enum RecordStatus record_read(unsigned slot, unsigned bank, struct Record
     *r = (struct Record){0};
     if (!sd_read(bank_lba(slot, bank), &sector)) return RECORD_IO_ERROR;
     memcpy(r, sector.bytes, sizeof *r);
-    return r->magic == JOURNAL_MAGIC && r->size &&
-           r->size <= (slot ? STATE_LIMIT : 512) &&
-           r->header_crc == data_crc(r, offsetof(struct Record, header_crc)) ?
-           RECORD_VALID : RECORD_EMPTY;
+    if (!r->size || r->size > (slot ? STATE_LIMIT : 512) ||
+        r->header_crc != data_crc(r, offsetof(struct Record, header_crc)))
+        return RECORD_EMPTY;
+    if (r->magic == JOURNAL_MAGIC ||
+        (slot && r->magic == SPARSE_MAGIC &&
+         r->map_crc == data_crc(r->zero_map, sizeof r->zero_map)))
+        return RECORD_VALID;
+    return RECORD_EMPTY;
 }
 
 static bool record_payload(unsigned slot, unsigned bank, const struct Record *r,
@@ -220,10 +239,14 @@ static bool record_payload(unsigned slot, unsigned bank, const struct Record *r,
 {
     uint32_t lba = bank_lba(slot, bank) + 1;
     uint8_t *out = data;
-    for (unsigned left = r->size; left;) {
-        if (!sd_read(lba++, &sector)) return false;
+    for (unsigned left = r->size, block = 0; left; ++block) {
         unsigned bytes = left < 512 ? left : 512;
-        memcpy(out, sector.bytes, bytes);
+        if (r->magic == SPARSE_MAGIC && (r->zero_map[block/32] & (1u << (block%32)))) {
+            memset(out, 0, bytes);
+        } else {
+            if (!sd_read(lba+block, &sector)) return false;
+            memcpy(out, sector.bytes, bytes);
+        }
         out += bytes;
         left -= bytes;
     }
@@ -263,18 +286,29 @@ bool storage_save(unsigned slot, uint32_t rom_crc, uint32_t rom_size,
     unsigned latest = second && (!first || newer(r[1].generation, r[0].generation));
     unsigned bank = first || second ? latest ^ 1 : 0;
     uint32_t lba = bank_lba(slot, bank);
-    uint32_t generation = first || second ? r[latest].generation+1 : 1;
+    struct Record header = {
+        .magic = JOURNAL_MAGIC,
+        .generation = first || second ? r[latest].generation+1 : 1,
+        .rom_crc = rom_crc, .rom_size = rom_size, .size = size
+    };
+    static const uint8_t zero[512];
     const uint8_t *in = data;
-    for (unsigned left = size, i = 1; left; ++i) {
+    for (unsigned left = size, block = 0; left; ++block) {
         unsigned bytes = left < 512 ? left : 512;
-        memset(&sector, 0, sizeof sector);
-        memcpy(sector.bytes, in, bytes);
-        if (!sd_write(lba+i, &sector)) return false;
+        if (slot && !memcmp(in, zero, bytes)) {
+            header.magic = SPARSE_MAGIC;
+            header.zero_map[block/32] |= 1u << (block%32);
+        } else {
+            if (bytes < 512) memset(sector.bytes+bytes, 0, 512-bytes);
+            memcpy(sector.bytes, in, bytes);
+            if (!sd_write(lba+1+block, &sector)) return false;
+        }
         in += bytes;
         left -= bytes;
     }
-    struct Record header = {JOURNAL_MAGIC, generation, rom_crc, rom_size, size,
-                            data_crc(data, size), 0};
+    header.payload_crc = data_crc(data, size);
+    if (header.magic == SPARSE_MAGIC)
+        header.map_crc = data_crc(header.zero_map, sizeof header.zero_map);
     header.header_crc = data_crc(&header, offsetof(struct Record, header_crc));
     memset(&sector, 0, sizeof sector);
     memcpy(sector.bytes, &header, sizeof header);
