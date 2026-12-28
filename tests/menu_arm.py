@@ -9,6 +9,9 @@ from unicorn.arm_const import UC_ARM_REG_LR, UC_ARM_REG_R0, UC_ARM_REG_R1, UC_AR
 
 from arm import PIN, TV_WINDOW, portrait, picture, run
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+from pack import HEIGHT, WIDTH, pack_book
+
 SSP = 0x80012000
 RUN, PRESENT, EMPTY = 1 << 29, 1 << 29, 1 << 5
 DATA, STATUS, R1 = SSP+0x90, SSP+0x100, SSP+0xa0
@@ -25,7 +28,27 @@ def store_record(data, filename, cluster):
     return data
 
 
-def sd_disk(pack, raw=None):
+def fat_long_name(name, short_name, bad_checksum=False):
+    checksum = 0
+    for byte in short_name:
+        checksum = (((checksum >> 1) | (checksum << 7)) + byte) & 255
+    if bad_checksum:
+        checksum ^= 1
+    chars = [ord(c) for c in name] + [0]
+    chars += [0xffff] * (-len(chars) % 13)
+    parts = []
+    for start in range(0, len(chars), 13):
+        part = bytearray(32)
+        part[0] = 1 + start//13 | (0x40 if start+13 == len(chars) else 0)
+        part[11], part[13] = 0x0f, checksum
+        for offset, char in zip((1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30),
+                                chars[start:start+13]):
+            struct.pack_into("<H", part, offset, char)
+        parts.insert(0, part)
+    return parts
+
+
+def sd_disk(pack, raw=None, nested=False):
     disk = {}
 
     def sector(lba):
@@ -51,20 +74,50 @@ def sd_disk(pack, raw=None):
     root = sector(data)
     root[:11], root[11], root[26] = b"ROMS       ", 16, 3
     chain([2])
-    chain([3])
-    directory = sector(data+1)
+    if nested:
+        roms = sector(data+1)
+        roms[:11], roms[11], roms[26] = b"PICO       ", 16, 4
+        chain([3])
+        chain([4, 5, 6])
+        folders = [sector(data+2), sector(data+3), sector(data+4)]
+    else:
+        chain([3, 5])
+        folders = [sector(data+1), sector(data+3)]
+    for offset in range(0, 14*32, 32):
+        folders[0][offset] = 0xe5
+
+    def long_cart(name):
+        return "Pico Storybook Sample with a Long Name " + name
+
     if raw is None:
         raw = bytearray(pack[48:48+struct.unpack_from("<I", pack, 8)[0]])
         raw[0x120] ^= 1
-    files = [(b"BOOK    BIN", pack), (b"RAW     PCO", raw), (b"BROKEN  BIN", bytes(1024))]
-    next_cluster = 16
-    for i, (name, payload) in enumerate(files):
+    files = [
+        (b"BOOK    BIN", pack, long_cart("A.BIN") if nested else "Pico Storybook Sample.BIN"),
+        (b"RAW     PCO", raw, long_cart("B.PCO") if nested else "Wrong Alias Raw Cart.PCO"),
+        (b"BROKEN  BIN", bytes(1024), None),
+    ]
+    if nested:
+        spreads = {n: struct.pack("<H", color) * (WIDTH*HEIGHT)
+                   for n, color in enumerate((0xf800, 0x07e0))}
+        files += [
+            (b"BOOKC~1 PBK", b"invalid", long_cart("C.PBK")),
+            (b"BOOKA~1 PBK", pack_book(spreads), long_cart("a.pbk")),
+            (b"BOOKB~1 PBK", b"invalid", long_cart("B.PBK")),
+        ]
+    next_cluster, slot = 16, 14
+    for i, (name, payload, title) in enumerate(files):
         stride = 2
         clusters = list(range(next_cluster, next_cluster+stride*((len(payload)+511)//512), stride))
         next_cluster = clusters[-1]+stride
         entry = store_record(bytearray(32), name, clusters[0])
         struct.pack_into("<I", entry, 28, len(payload))
-        directory[i*32:(i+1)*32] = entry
+        parts = fat_long_name(title, name, bad_checksum=i == 1 and not nested) if title else []
+        for part in [*parts, entry]:
+            directory = folders[slot // 16]
+            offset = slot % 16 * 32
+            directory[offset:offset+32] = part
+            slot += 1
         chain(clusters)
         if i == 0:
             demo = bytearray(entry)
@@ -243,6 +296,23 @@ def page(value):
     return check
 
 
+def cartridge_name(name):
+    def check(trial):
+        assert trial.cpu.mem_read(trial.addresses["rom_name"], len(name)+1) == name+b"\0"
+    return check
+
+
+def book_pixel(color):
+    def check(trial):
+        assert portrait(trial.tv, 50, 366) == color, "incorrect companion book page"
+    return check
+
+
+def waiting_for_selection(trial):
+    assert not trial.loads and not trial.frames
+    assert trial.get(trial.addresses["menu"]) == 1  # MENU_ROMS is the first field.
+
+
 def screen_in(region):
     def screen(trial):
         assert portrait(trial.tv, 44, 16) == 0x08a8, "native scaling did not leave a border"
@@ -257,11 +327,21 @@ full = screen_in((0, 0, 854, 480))
 
 def main(nm, boot):
     pack = Path("build/DEMO.BIN").read_bytes()
+    library = MenuTrial(sd_disk(pack, nested=True), [
+        "E", None, waiting_for_selection, *keys("E"), book_pixel(0xf800),
+        *keys("X"), page(1), book_pixel(0x07e0),
+        *keys("BDED" + "E"),  # Selecting B fails because its matching book is invalid.
+        *keys("BB"), page(1), book_pixel(0x07e0),
+    ], writing=False)
+    # Emulate the new boot setting against stale packed ROM data from an older loader.
+    run(nm, boot, mode="story", scenario=library, autoboot=False, fast_ram=True)
+    assert library.loads == 1
     disk = sd_disk(pack)
     first = MenuTrial(disk, [
         None, (315, 323), None, *keys("B"),
         lambda trial: picture(Path("build/Picobrain-menu.png"), trial.tv),
         (140, 235), None, "E", None,
+        cartridge_name(b"Pico Storybook Sample.BIN"),
         *keys("BDDEEBB"), native,  # Only the native game area is transferred.
         *keys("BDDEDEBB"), full,
         *keys("BDDDE" + "D"*6 + "ECBB"),  # NEXT PAGE bound to C.
@@ -272,7 +352,7 @@ def main(nm, boot):
         *keys("BDDDDDDEDE"), page(0),  # Confirm reset.
         *keys("BDDDDD" + "EE"), page(3),
         *keys("BDE" + "DD" + "E"),  # Reject the broken ROM.
-        *keys("UE"), page(0),  # Load the raw ROM.
+        *keys("UE"), page(0), cartridge_name(b"RAW.PCO"),
         *keys("BDDDDD" + "EE"), page(0),  # Reject a state from the other ROM.
     ])
     run(nm, boot, scenario=first)

@@ -38,12 +38,14 @@ def card_image(boot, output):
                 target.write_bytes(archive.read("アプリ/binar-y/" + name))
 
         shutil.copyfile("build/brain.zImage", root / "brain.zImage")
-        shutil.copyfile("build/DEMO.BIN", root / "DEMO.BIN")
         shutil.copyfile("assets/Picobrain.ico", root / "Picobrain.ico")
         shutil.copyfile("uEnv.txt", root / "uEnv.txt")
         shutil.copyfile("README.md", root / "PICO.TXT")
+        shutil.copyfile("docs/ROM-ADD.TXT", root / "ROM-ADD.TXT")
         shutil.copyfile("build/PICO-SRC.ZIP", root / "PICO-SRC.ZIP")
-        (root / "ROMS").mkdir()
+        pico = root / "ROMS" / "PICO"
+        pico.mkdir(parents=True)
+        shutil.copyfile("build/DEMO.BIN", pico / "Pico Diagnostic Demo.BIN")
         fat = work / "volume.fat"
         with fat.open("wb") as stream:
             stream.truncate(SECTORS * 512)
@@ -74,8 +76,6 @@ def card_image(boot, output):
         for source in root.rglob("*"):
             if source.is_file() and source.read_bytes() != (readback / source.relative_to(root)).read_bytes():
                 raise ValueError(f"SD image readback mismatch: {source.relative_to(root)}")
-        if not (readback / "ROMS").is_dir():
-            raise ValueError("SD image is missing the ROMS directory")
         with image.open("rb") as stream:
             stream.seek(SAVE_LBA * 512)
             if stream.read(8) != b"PBSTORE1":

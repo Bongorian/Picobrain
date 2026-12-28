@@ -7,7 +7,9 @@ enum {
     LCD_W = 854, LCD_H = 480, PORTRAIT_W = LCD_H, PORTRAIT_H = LCD_W,
     BOOK_X = 14, BOOK_Y = 334, BOOK_W = 452, BOOK_H = 250,
     PAD_X = 14, PAD_Y = 616, PAD_W = 452, PAD_H = 224,
-    STORY_PAGES = 7, STORY_LIMIT = 0x600000,
+    STORY_PAGES = 7, STORY_LIMIT = 0x600000, ROM_LIMIT = 0x400000,
+    BOOK_HEADER_SIZE = 8 + 4 * STORY_PAGES, BOOK_PAGE_SIZE = 2 * BOOK_W * BOOK_H,
+    BOOK_LIMIT = BOOK_HEADER_SIZE + STORY_PAGES * BOOK_PAGE_SIZE,
 };
 
 enum Key {
@@ -37,6 +39,7 @@ struct Story {
 };
 
 bool story_open(struct Story *story, const void *data, size_t size);
+bool story_book(struct Story *story, const void *data, size_t size);
 struct Point portrait_touch(const struct Story *story, unsigned rx, unsigned ry);
 bool calibration_valid(const struct Calibration *calibration);
 struct Point calibrated_touch(const struct Calibration *calibration, unsigned rx, unsigned ry);

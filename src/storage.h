@@ -1,22 +1,27 @@
 #pragma once
 #include "story.h"
 
-enum { ROM_COUNT = 48, STATE_SLOTS = 3, STATE_LIMIT = 320 * 512 };
+enum { ROM_COUNT = 48, ROM_NAME_SIZE = 36, FAT_NAME_SIZE = 256,
+       STATE_SLOTS = 3, STATE_LIMIT = 320 * 512 };
+struct CardFile { uint32_t cluster, size; };
 struct RomEntry {
-    char name[13];
-    uint32_t cluster, size;
+    char name[ROM_NAME_SIZE];
+    uint16_t stem[FAT_NAME_SIZE];
+    struct CardFile file;
 };
 
 struct Library {
     struct RomEntry roms[ROM_COUNT];
     unsigned count;
-    bool more;
+    bool more, legacy;
 };
+
+enum RomLoad { ROM_OK, ROM_INVALID, ROM_BOOK_INVALID };
 
 uint32_t data_crc(const void *data, size_t size);
 bool storage_mount(void);
 bool storage_library(struct Library *list);
-bool storage_rom(const struct RomEntry *entry, struct Story *story);
+enum RomLoad storage_rom(const struct RomEntry *entry, struct Story *story);
 bool storage_demo(struct Story *story);
 void storage_keep_rom(void);
 bool storage_ready(void);

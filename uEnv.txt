@@ -5,6 +5,7 @@ fdt_addr=0x41000000
 verbose=no
 fullframes=0
 fastmem=0
-loadstory=mw.l 42fffff0 0 1; if test "${fastmem}" = "1"; then mw.l 42fffff4 50424333 1; else mw.l 42fffff4 50424332 1; fi; mw.l 42fffff8 ${fullframes} 1; if fatload mmc ${dev}:${part} 43000000 STORY.BIN 600001; then mw.l 42fffff0 ${filesize} 1; else false; fi
-loaddemo=mw.l 437ffff0 0 1; if fatload mmc ${dev}:${part} 43800000 DEMO.BIN 600001; then mw.l 437ffff0 ${filesize} 1; fi
-loadimage=mw.l 437ffff0 0 1; if run loadstory; then true; else run loaddemo; fi; fatload mmc ${dev}:${part} ${loadaddr} ${image}
+pico_autorun=0
+loadopts=mw.l 42fffff0 0 4; mw.l 437ffff0 0 1; if test "${fastmem}" = "1"; then mw.l 42fffff4 50424333 1; else mw.l 42fffff4 50424332 1; fi; mw.l 42fffff8 ${fullframes} 1
+loadstory=if fatload mmc ${dev}:${part} 43000000 STORY.BIN 600001; then mw.l 42fffff0 ${filesize} 1; elif fatload mmc ${dev}:${part} 43800000 DEMO.BIN 600001; then mw.l 437ffff0 ${filesize} 1; fi
+loadimage=run loadopts; if test "${pico_autorun}" = "1"; then mw.l 42fffffc 50424131 1; run loadstory; fi; fatload mmc ${dev}:${part} ${loadaddr} ${image}

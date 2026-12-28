@@ -163,8 +163,8 @@ void view_background(uint16_t *fb, enum LaunchMode mode)
     if (mode < LAUNCH_DEMO) {
         centered(fb, 105, mode == LAUNCH_INVALID ? "CARTRIDGE ERROR" : "INSERT CARTRIDGE",
                  mode == LAUNCH_INVALID ? ORANGE : WHITE, 3);
-        centered(fb, 153, "OPEN THE ROM LIBRARY", PAPER, 2);
-        centered(fb, 178, "PRESS BACK", PAPER, 2);
+        centered(fb, 153, "ADD ROMS TO SD /ROMS/PICO", PAPER, 2);
+        centered(fb, 178, "BACK / ROM LIBRARY", PAPER, 2);
     }
     box(fb, PAD_X-2, 590, PAD_W+4, PAD_Y-590, NAVY);
     box(fb, PAD_X+5, 597, 3, 14, ORANGE);

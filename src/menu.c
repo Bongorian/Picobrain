@@ -172,14 +172,21 @@ static void select_screen(struct Menu *menu, enum MenuScreen screen)
             menu->library.count = 0;
             menu->status = "SD CARD UNAVAILABLE";
         } else if (!menu->library.count) {
-            menu->status = "ADD BIN OR PCO FILES TO ROMS";
+            menu->status = "ADD ROMS TO SD /ROMS/PICO";
         } else if (menu->library.more) {
             menu->status = "FIRST 48 ROMS";
+        } else {
+            menu->status = menu->library.legacy ? "SD /ROMS" : "SD /ROMS/PICO";
         }
     }
     if ((screen == MENU_SAVE || screen == MENU_LOAD) && !storage_ready())
         menu->status = "SAVE PARTITION UNAVAILABLE";
     if (screen == MENU_RESET) menu->status = "CURRENT PROGRESS WILL BE LOST";
+}
+
+void menu_open_library(struct Menu *menu)
+{
+    select_screen(menu, MENU_ROMS);
 }
 
 static void rebind(struct Menu *menu, unsigned key)

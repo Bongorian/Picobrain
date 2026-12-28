@@ -3,20 +3,20 @@
 ## SDからの起動
 
 1. 純正メニューがSD上の `アプリ/Picobrain/AppMain.exe` を起動します。純正メニューで起動できるよう、exeopenerは元のバイナリを使います。[Picobrainのアイコン](../assets/Picobrain.ico) はSDのルートに置き、起動画面にも同じ図柄を表示します。BrainLILOとPW-SH5用U-Bootの起動手順は [binar-yの起動部品](https://github.com/Bongorian/binar-y/blob/main/docs/boot-sources.md) を使用します。
-2. U-Bootが `uEnv.txt` を読み、`STORY.BIN` をRAMへ読み込みます。ファイルを読み込めなければ、代わりに `DEMO.BIN` をRAMへ読み込みます。各ファイルの読込を6 MiBと1バイトに制限し、実際のサイズを各領域の直前に記録します。
-3. ARMのエントリはDTBでPW-SH5を判定してからLCDを初期化し、起動画面を表示します。ファームウェアがパッケージの形式、長さ、ページ画像の配置、カートリッジのリセットベクタを検証します。
-4. 有効な `STORY.BIN` があれば使用します。読み込んだファイルの形式に問題がある場合は、本体側でSDから `DEMO.BIN` を追加で読み込みます。両方とも利用できない場合は上段にエラーを表示します。
+2. U-Bootが `uEnv.txt` を読み、起動オプションを設定してファームウェアを読み込みます。
+3. ARMのエントリはDTBでPW-SH5を判定し、LCDを初期化して起動画面を表示します。ファームウェアはFAT32と保存領域を確認し、ROMライブラリを表示します。
+4. ROMを選ぶと対応する絵本と一緒にRAMへ読み込みます。ROM、絵本、リセットベクタの検証に成功した後でカートリッジを切り替えます。二つのバッファーを交互に使い、読み込み失敗時は元のカートリッジと絵本に戻れます。
 
 | RAM先頭 | データ |
 | --- | --- |
 | `0x42000000` | ファームウェア |
 | `0x42800000` | 68000用にワード順を変換したROM |
 | `0x42d00000` | キャッシュを使わないLCD・音声DMAの作業領域 |
-| `0x43000000` | 手持ちカートリッジのパッケージ |
-| `0x43800000` | 診断カートリッジのパッケージ |
+| `0x43000000` | 旧起動パック用領域 |
+| `0x43800000` | 旧診断パック用領域 |
 | `0x44000000`、`0x44800000` | ROMライブラリから読み込んだROMと絵本の交互バッファー |
 
-現行の `uEnv.txt` は起動時に渡す情報の版を記録します。初版と同じ形式でカートリッジを渡す場合は、LCDを全画面更新モードで起動します。
+配布時の `pico_autorun=0` では、SD直下に従来の `STORY.BIN` があってもライブラリから始まります。`pico_autorun=1` を明示すると、旧パックを使う診断起動が有効になります。
 
 ## 読み込みと画面転送
 
@@ -36,7 +36,7 @@ LCDIFがバスエラーを返すか、転送が100 ms経過しても完了しな
 
 ## SDへの保存
 
-ファームウェアはブートローダーが選択済みのカードをSSP1で扱います。第1パーティションのFAT32は読み取り専用で、`ROMS` 内のファイルを読み込みます。第2パーティションのPicobrain専用領域に、設定と3つのステートスロットを保存します。旧イメージには第2パーティションがありません。[NXP i.MX28リファレンスマニュアル](https://www.nxp.jp/docs/en/reference-manual/MCIMX28RM.pdf) · [Microsoft FAT32仕様](https://www.ercankoclar.com/wp-content/uploads/2017/11/Microsoft-Extensible-Firmware-Initiative-FAT32-File-System-Specification-ANA-KAYNAK.pdf)
+ファームウェアはブートローダーが選択済みのカードをSSP1で扱います。第1パーティションのFAT32は読み取り専用で、`ROMS/PICO` 内のファイルを読み込みます。第2パーティションのPicobrain専用領域に、設定と3つのステートスロットを保存します。旧イメージには第2パーティションがありません。[NXP i.MX28リファレンスマニュアル](https://www.nxp.jp/docs/en/reference-manual/MCIMX28RM.pdf) · [Microsoft FAT32仕様](https://www.ercankoclar.com/wp-content/uploads/2017/11/Microsoft-Extensible-Firmware-Initiative-FAT32-File-System-Specification-ANA-KAYNAK.pdf)
 
 各保存先は2つの領域を交互に使います。データを書き終えてから世代番号とCRCを含むヘッダーを書き込みます。読み込み時に最新世代のデータが壊れていれば、前の世代に戻ります。保存時は全バイトが0のセクターを記録し、該当セクターの読み書きを省きます。旧版で作成したステートも読み込めます。ステート形式は同梱のPicoDriveコア用です。
 

@@ -8,7 +8,7 @@ enum { MAP_WORDS = (STATE_LIMIT/512 + 31)/32 };
 _Static_assert(5 + STATE_SLOTS*2*BANK_SECTORS <= SAVE_SECTORS, "save partition overflow");
 
 static struct {
-    uint32_t root, fat, fat_size, data, clusters, per_cluster, journal;
+    uint32_t root, fat, fat_size, data, clusters, per_cluster, journal, rom_dir;
 } fs;
 static Sector sector, fat_sector;
 static uint32_t cached_fat;
@@ -130,47 +130,145 @@ static uint32_t entry_cluster(const uint8_t *entry)
     return ((u16(entry+20) << 16) | u16(entry+26)) & 0x0fffffff;
 }
 
-static bool directory(uint32_t cluster, struct Library *list, uint32_t *roms,
-                      struct RomEntry *demo)
+struct LongName {
+    uint16_t text[260];
+    uint8_t next, checksum;
+    bool valid;
+};
+
+static uint8_t short_name_checksum(const uint8_t *entry)
 {
+    uint8_t checksum = 0;
+    for (unsigned i = 0; i < 11; ++i)
+        checksum = ((checksum >> 1) | (checksum << 7)) + entry[i];
+    return checksum;
+}
+
+static void long_name_part(struct LongName *name, const uint8_t *entry)
+{
+    static const uint8_t offsets[] = {1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30};
+    unsigned sequence = entry[0] & 31;
+    if (entry[0] & 0x40)
+        *name = (struct LongName){.next = sequence, .checksum = entry[13], .valid = true};
+    if (!name->valid || !sequence || sequence > 20 || sequence != name->next ||
+        (entry[0] & 0xa0) || entry[12] || u16(entry+26) || entry[13] != name->checksum) {
+        name->valid = false;
+        return;
+    }
+    unsigned start = (sequence-1) * sizeof offsets;
+    for (unsigned i = 0; i < sizeof offsets; ++i) {
+        unsigned c = u16(entry+offsets[i]);
+        if (!c || c == 0xffff) break;
+        if (start+i >= FAT_NAME_SIZE-1 || c < 32) {
+            name->valid = false;
+            return;
+        }
+        name->text[start+i] = c;
+    }
+    --name->next;
+}
+
+static unsigned short_filename(uint16_t *name, const uint8_t *entry)
+{
+    unsigned n = 0;
+    while (n < 8 && entry[n] != ' ') {
+        name[n] = entry[n];
+        ++n;
+    }
+    name[n++] = '.';
+    for (unsigned i = 0; i < 3 && entry[8+i] != ' '; ++i)
+        name[n++] = entry[8+i];
+    name[n] = 0;
+    return n;
+}
+
+static uint16_t upper_ascii(uint16_t c)
+{
+    return c >= 'a' && c <= 'z' ? c - ('a'-'A') : c;
+}
+
+static bool extension(const uint16_t *ext, const char *expected)
+{
+    return upper_ascii(ext[0]) == expected[0] && upper_ascii(ext[1]) == expected[1] &&
+           upper_ascii(ext[2]) == expected[2];
+}
+
+struct DirectoryQuery {
+    const char *short_key;
+    bool subdirectory, found;
+    struct CardFile file;
+    struct Library *list;
+    const struct RomEntry *pair;
+};
+
+static bool directory(uint32_t cluster, struct DirectoryQuery *query)
+{
+    struct LongName name = {0};
     for (unsigned visited = 0; visited < 64 && valid_cluster(cluster); ++visited) {
         for (unsigned i = 0; i < fs.per_cluster; ++i) {
             if (!sd_read(cluster_lba(cluster)+i, &sector)) return false;
             for (unsigned off = 0; off < 512; off += 32) {
                 const uint8_t *e = sector.bytes + off;
                 if (!e[0]) return true;
-                if (e[0] == 0xe5 || e[0] == '.' || (e[11] & 0x0e)) continue;
-                if (demo && !(e[11] & 0x10) && !memcmp(e, "DEMO    BIN", 11)) {
-                    demo->cluster = entry_cluster(e);
-                    demo->size = u32(e+28);
-                    return valid_cluster(demo->cluster);
+                if (e[0] != 0xe5 && e[11] == 0x0f) {
+                    if (!query->short_key) long_name_part(&name, e);
+                    continue;
                 }
-                if (!list) {
-                    if (roms && (e[11] & 0x10) && !memcmp(e, "ROMS       ", 11)) {
-                        *roms = entry_cluster(e);
-                        return valid_cluster(*roms);
+                bool use_long = name.valid && !name.next && name.text[0] &&
+                                name.checksum == short_name_checksum(e);
+                name.valid = false;
+                if (e[0] == 0xe5 || e[0] == '.' || (e[11] & 0x0e)) continue;
+                const bool folder = (e[11] & 0x10) != 0;
+                struct CardFile file = {entry_cluster(e), u32(e+28)};
+                if (query->short_key) {
+                    if (folder == query->subdirectory && !memcmp(e, query->short_key, 11)) {
+                        query->file = file;
+                        query->found = true;
+                        return valid_cluster(file.cluster);
                     }
                     continue;
                 }
-                if (e[11] & 0x10) continue;
-                if (memcmp(e+8, "BIN", 3) && memcmp(e+8, "PCO", 3)) continue;
-                uint32_t size = u32(e+28), start = entry_cluster(e);
-                if (size < 512 || size > STORY_LIMIT || !valid_cluster(start)) continue;
-                if (list->count == ROM_COUNT) {
-                    list->more = true;
+                if (folder) continue;
+                unsigned length = 0;
+                if (use_long) {
+                    while (name.text[length]) ++length;
+                } else {
+                    length = short_filename(name.text, e);
+                }
+                if (length < 5 || name.text[length-4] != '.') continue;
+                const unsigned stem_size = length - 4;
+                const uint16_t *ext = name.text + stem_size + 1;
+                if (query->pair) {
+                    if (!extension(ext, "PBK") || query->pair->stem[stem_size]) continue;
+                    unsigned n = 0;
+                    while (n < stem_size && upper_ascii(name.text[n]) == query->pair->stem[n])
+                        ++n;
+                    if (n == stem_size) {
+                        query->file = file;
+                        query->found = true;
+                        return true;
+                    }
+                    continue;
+                }
+                if (!extension(ext, "BIN") && !extension(ext, "PCO")) continue;
+                if (file.size < 512 || file.size > STORY_LIMIT || !valid_cluster(file.cluster)) continue;
+                if (query->list->count == ROM_COUNT) {
+                    query->list->more = true;
                     return true;
                 }
-                struct RomEntry *entry = &list->roms[list->count++];
-                unsigned n = 0;
-                while (n < 8 && e[n] != ' ') {
-                    char c = e[n];
-                    entry->name[n++] = c >= 32 && c <= 126 ? c : '?';
+                struct RomEntry *entry = &query->list->roms[query->list->count++];
+                memset(entry->stem, 0, sizeof entry->stem);
+                bool ascii = true;
+                for (unsigned n = 0; n < stem_size; ++n) {
+                    entry->stem[n] = upper_ascii(name.text[n]);
+                    if (name.text[n] < 32 || name.text[n] > 126) ascii = false;
                 }
-                entry->name[n++] = '.';
-                memcpy(entry->name+n, e+8, 3);
-                entry->name[n+3] = 0;
-                entry->cluster = start;
-                entry->size = size;
+                if (!ascii) length = short_filename(name.text, e);
+                unsigned n = 0;
+                for (; n < length && n < sizeof entry->name-1; ++n)
+                    entry->name[n] = name.text[n] >= 32 && name.text[n] <= 126 ? name.text[n] : '?';
+                entry->name[n] = 0;
+                entry->file = file;
             }
         }
         cluster = read_next(cluster);
@@ -182,18 +280,31 @@ static bool directory(uint32_t cluster, struct Library *list, uint32_t *roms,
 bool storage_library(struct Library *list)
 {
     list->count = 0;
-    list->more = false;
-    uint32_t roms = 0;
-    return fs.root && directory(fs.root, NULL, &roms, NULL) &&
-           (!roms || directory(roms, list, NULL, NULL));
+    list->more = list->legacy = false;
+    fs.rom_dir = 0;
+    struct DirectoryQuery roms = {.short_key = "ROMS       ", .subdirectory = true};
+    if (!fs.root || !directory(fs.root, &roms)) return false;
+    if (!roms.found) return true;
+    struct DirectoryQuery pico = {.short_key = "PICO       ", .subdirectory = true};
+    if (!directory(roms.file.cluster, &pico)) return false;
+    list->legacy = !pico.found;
+    fs.rom_dir = pico.found ? pico.file.cluster : roms.file.cluster;
+    struct DirectoryQuery files = {.list = list};
+    return directory(fs.rom_dir, &files);
 }
 
-bool storage_rom(const struct RomEntry *entry, struct Story *story)
+enum { SLOT_SIZE = 0x800000 };
+_Static_assert(STORY_LIMIT + BOOK_LIMIT <= SLOT_SIZE, "ROM slot overflow");
+
+static uint8_t *rom_slot(void)
 {
-    uint8_t *const buffer = (uint8_t *)(uintptr_t)(0x44000000u + rom_buffer*0x800000u);
-    uint32_t cluster = entry->cluster, left = entry->size;
-    uint8_t *out = buffer;
-    if (!left || left > STORY_LIMIT) return false;
+    return (uint8_t *)(uintptr_t)(0x44000000u + rom_buffer*SLOT_SIZE);
+}
+
+static bool read_file(struct CardFile file, uint8_t *out)
+{
+    uint32_t cluster = file.cluster, left = file.size;
+    if (!left) return false;
     while (left && valid_cluster(cluster)) {
         for (unsigned i = 0; left && i < fs.per_cluster; ++i) {
             if (!sd_read(cluster_lba(cluster)+i, &sector)) return false;
@@ -204,24 +315,37 @@ bool storage_rom(const struct RomEntry *entry, struct Story *story)
         }
         cluster = read_next(cluster);
     }
-    if (left || cluster < 0x0ffffff8) return false;
+    return !left && cluster >= 0x0ffffff8;
+}
 
-    struct Story candidate;
-    if (!memcmp(buffer, "PCO1", 4)) {
-        if (!story_open(&candidate, buffer, entry->size)) return false;
-    } else {
-        candidate = (struct Story){.rom = buffer, .rom_size = entry->size,
-                                   .right = 4095, .top = 4095};
-    }
-    *story = candidate;
+static bool read_rom(struct CardFile file, struct Story *story)
+{
+    uint8_t *buffer = rom_slot();
+    if (file.size < 512 || file.size > STORY_LIMIT || !read_file(file, buffer)) return false;
+    if (!memcmp(buffer, "PCO1", 4)) return story_open(story, buffer, file.size);
+    if (file.size > ROM_LIMIT) return false;
+    *story = (struct Story){.rom = buffer, .rom_size = file.size, .right = 4095, .top = 4095};
     return true;
+}
+
+enum RomLoad storage_rom(const struct RomEntry *entry, struct Story *story)
+{
+    struct Story candidate;
+    if (!read_rom(entry->file, &candidate)) return ROM_INVALID;
+    struct DirectoryQuery book = {.pair = entry};
+    uint8_t *pages = rom_slot() + STORY_LIMIT;
+    if (!directory(fs.rom_dir, &book) ||
+        (book.found && (book.file.size <= BOOK_HEADER_SIZE || book.file.size > BOOK_LIMIT ||
+                       !read_file(book.file, pages) || !story_book(&candidate, pages, book.file.size))))
+        return ROM_BOOK_INVALID;
+    *story = candidate;
+    return ROM_OK;
 }
 
 bool storage_demo(struct Story *story)
 {
-    struct RomEntry demo = {0};
-    return fs.root && directory(fs.root, NULL, NULL, &demo) &&
-           demo.size && storage_rom(&demo, story);
+    struct DirectoryQuery demo = {.short_key = "DEMO    BIN"};
+    return fs.root && directory(fs.root, &demo) && demo.found && read_rom(demo.file, story);
 }
 
 void storage_keep_rom(void)

@@ -1,10 +1,36 @@
 #include "story.h"
 
-enum { HEADER_SIZE = 48, ROM_LIMIT = 0x400000, PAGE_SIZE = 2 * BOOK_W * BOOK_H };
+enum { HEADER_SIZE = 48 };
 
 static uint32_t read32(const uint8_t *p)
 {
     return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static bool read_pages(const uint16_t **pages, const uint8_t *bytes, size_t size,
+                       unsigned table, size_t next)
+{
+    for (unsigned i = 0; i < STORY_PAGES; ++i) {
+        const uint32_t offset = read32(bytes + table + 4 * i);
+        if (!offset) continue;
+        if (offset != next || BOOK_PAGE_SIZE > size - next) return false;
+        pages[i] = (const uint16_t *)(const void *)(bytes + offset);
+        next += BOOK_PAGE_SIZE;
+    }
+    return next == size;
+}
+
+bool story_book(struct Story *story, const void *data, size_t size)
+{
+    const uint8_t *bytes = data;
+    const uint16_t *pages[STORY_PAGES] = {0};
+    if (!bytes || size <= BOOK_HEADER_SIZE || size > BOOK_LIMIT ||
+        read32(bytes) != 0x314b4250 || read32(bytes + 4) != size ||
+        !read_pages(pages, bytes, size, 8, BOOK_HEADER_SIZE))
+        return false;
+    for (unsigned i = 0; i < STORY_PAGES; ++i)
+        story->pages[i] = pages[i];
+    return true;
 }
 
 bool story_open(struct Story *story, const void *data, size_t size)
@@ -20,18 +46,7 @@ bool story_open(struct Story *story, const void *data, size_t size)
     if (rom_size < 0x200 || rom_size > ROM_LIMIT || rom_size > size - HEADER_SIZE)
         return false;
     size_t next = (HEADER_SIZE + rom_size + 3u) & ~3u;
-    if (next > size)
-        return false;
-    for (unsigned i = 0; i < STORY_PAGES; ++i) {
-        const uint32_t offset = read32(bytes + 12 + 4 * i);
-        if (!offset)
-            continue;
-        if (offset != next || PAGE_SIZE > size - next)
-            return false;
-        result.pages[i] = (const uint16_t *)(const void *)(bytes + offset);
-        next += PAGE_SIZE;
-    }
-    if (next != size)
+    if (next > size || !read_pages(result.pages, bytes, size, 12, next))
         return false;
 
     const uint32_t h = read32(bytes + 40);

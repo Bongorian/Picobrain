@@ -1,0 +1,25 @@
+Picobrain に ROM と絵本を追加する
+
+1. PW-SH5をUSBストレージとして接続し、PCでSDカードを開きます。
+2. ピコ用の .BIN または .PCO を SDの ROMS/PICO/ にコピーします。
+   フォルダーがなければ、SD直下に ROMS、その中に PICO を作成します。
+3. 絵本を使う場合は、ROMと同じ名前の .PBK を同じフォルダーにコピーします。
+4. SDを安全に取り外し、Picobrainを起動します。
+   ROM LIBRARY から作品名を選んで「決定」を押すと、ROMと絵本が開きます。
+
+SDカードの構成
+
+  ROMS/
+    PICO/
+      Pico Spectrum.BIN  ROM
+      Pico Spectrum.PBK  オプションの絵本
+  ROM-ADD.TXT            この案内
+
+ROMはZIPから取り出して PICO に直接置きます。一覧は最大48件です。
+長い英数字の名前は先頭35文字まで、日本語などはFATの短縮名で表示します。
+絵本の作り方はPicobrainのREADMEにあります。
+従来の絵本付きPCO1パックも PICO に置いて選べます。
+ROMS/PICO/ がない旧カードでは、ROMS/ 直下を一覧に表示します。
+
+Copy extracted BIN or PCO files to ROMS/PICO/. Give a companion PBK the same
+name as its ROM. Choose the game in ROM LIBRARY after starting Picobrain.

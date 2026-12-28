@@ -28,6 +28,7 @@ struct Menu {
 };
 
 void menu_init(struct Menu *menu);
+void menu_open_library(struct Menu *menu);
 void menu_open(struct Menu *menu, bool running, bool touch_down);
 enum MenuAction menu_input(struct Menu *menu, KeyMask presses, struct Touch touch);
 unsigned menu_count(const struct Menu *menu);

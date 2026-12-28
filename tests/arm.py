@@ -84,7 +84,7 @@ def check_audio_timing(cpu, addresses):
 
 def run(nm, boot=None, mode="demo", model=5, force_full=False, lcd_fault=False,
         pal=False, scenario=None, slow_input=False, check_alignment=False, fast_ram=False,
-        lcd_pipeline=False):
+        lcd_pipeline=False, autoboot=True):
     image = Path("build/brain.zImage").read_bytes()
     assert struct.unpack_from("<III", image, 36) == (0x016f2818, BASE, BASE+len(image))
     addresses, sizes = {}, {}
@@ -133,7 +133,8 @@ def run(nm, boot=None, mode="demo", model=5, force_full=False, lcd_fault=False,
     if story_data:
         cpu.mem_write(PACK, story_data)
     boot_version = 0x50424333 if fast_ram else 0x50424332
-    cpu.mem_write(PACK-16, struct.pack("<III", len(story_data), boot_version, int(force_full)))
+    cpu.mem_write(PACK-16, struct.pack("<IIII", len(story_data), boot_version, int(force_full),
+                                      0x50424131 if autoboot else 0))
     if mode in ("demo", "fallback"):
         cpu.mem_write(DEMO, story)
         cpu.mem_write(DEMO-16, struct.pack("<I", len(story)))
@@ -359,7 +360,9 @@ def run(nm, boot=None, mode="demo", model=5, force_full=False, lcd_fault=False,
     if model != 5:
         assert not lcd_windows
         return
-    assert boot_modes == [{"empty": 0, "invalid": 1, "demo": 2, "fallback": 3, "story": 4}[mode]], boot_modes
+    expected_modes = [] if mode == "empty" else [
+        {"invalid": 1, "demo": 2, "fallback": 3, "story": 4}[mode]]
+    assert boot_modes == expected_modes, boot_modes
     assert len(full_frames) == 2, len(full_frames)
     if not running:
         assert not frames

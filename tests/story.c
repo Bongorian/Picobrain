@@ -5,6 +5,7 @@
 
 static uint16_t fb[LCD_W * LCD_H];
 static uint16_t input[BOOK_W * BOOK_H];
+static _Alignas(uint16_t) uint8_t book[BOOK_HEADER_SIZE + BOOK_PAGE_SIZE];
 static uint16_t packed[TV_W * TV_H];
 static struct Video source;
 
@@ -37,6 +38,16 @@ int main(void)
     put32(bundle+40, 4095u << 16);
     put32(bundle+44, 4095u << 16);
     assert(story_open(&story, bundle, sizeof bundle) && story.rom == bundle+48);
+    put32(book, 0x314b4250);
+    put32(book+4, sizeof book);
+    put32(book+8+4, BOOK_HEADER_SIZE);
+    assert(story_book(&story, book, sizeof book));
+    assert(story.rom == bundle+48 && story.right == 4095 && !story.pages[0]);
+    assert((const void *)story.pages[1] == book+BOOK_HEADER_SIZE);
+    put32(book+8, BOOK_HEADER_SIZE);
+    assert(!story_book(&story, book, sizeof book));
+    assert((const void *)story.pages[1] == book+BOOK_HEADER_SIZE);
+    assert(!story_book(&story, book, sizeof book-1));
     put32(bundle+12, sizeof bundle);
     assert(!story_open(&story, bundle, sizeof bundle));
     assert(!story.rom && story.right == 4095);

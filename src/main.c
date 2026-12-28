@@ -148,9 +148,15 @@ void brain_main(unsigned zero, unsigned mach, uintptr_t dt)
     const bool forced_full = launch.full_refresh;
     launch.full_refresh = forced_full || menu.settings.refresh == REFRESH_FULL;
     if (!wait_clear(LCDIF, 1, 100000)) return;
-    view_background(framebuffer, launch.mode);
-    view_book(framebuffer, story.pages[0], 0);
-    view_pad(framebuffer);
+    if (launch.mode == LAUNCH_EMPTY) {
+        menu_visible = true;
+        menu_open_library(&menu);
+        menu_draw();
+    } else {
+        view_background(framebuffer, launch.mode);
+        view_book(framebuffer, story.pages[0], 0);
+        view_pad(framebuffer);
+    }
     if (!present(view_screen, &launch.full_refresh)) return;
 
     unsigned page = 0, shown_page = 0, carry = 0, latched_buttons = 0;
@@ -162,6 +168,8 @@ void brain_main(unsigned zero, unsigned mach, uintptr_t dt)
     struct Rect last_native = {0};
     struct Rect packed = {0};
     unsigned pack_slot = 0;
+    if (menu_visible)
+        input.physical = input.previous_raw = keys_read();
     input.next_scan = now_us();
     uint32_t next_frame = input.next_scan, next_video = next_frame;
     uint32_t next_ui = next_frame;
@@ -196,7 +204,7 @@ void brain_main(unsigned zero, unsigned mach, uintptr_t dt)
             enum MenuAction action = menu_input(&menu, presses, touch);
             if (action == MENU_ROM_SELECTED || action == MENU_SAVE_SLOT || action == MENU_LOAD_SLOT) {
                 menu.status = action == MENU_SAVE_SLOT ? "SAVING STATE" :
-                    action == MENU_LOAD_SLOT ? "READING STATE" : "READING ROM";
+                    action == MENU_LOAD_SLOT ? "READING STATE" : "READING ROM / BOOK";
                 menu_draw();
                 if (!present(view_screen, &launch.full_refresh)) return;
             }
@@ -213,7 +221,8 @@ void brain_main(unsigned zero, unsigned mach, uintptr_t dt)
             if (action == MENU_ROM_SELECTED) {
                 const struct RomEntry *entry = &menu.library.roms[menu.selected];
                 struct Story candidate;
-                if (storage_rom(entry, &candidate) && emulator_load(candidate.rom, candidate.rom_size)) {
+                enum RomLoad result = storage_rom(entry, &candidate);
+                if (result == ROM_OK && emulator_load(candidate.rom, candidate.rom_size)) {
                     story = candidate;
                     storage_keep_rom();
                     memcpy(rom_name, entry->name, sizeof rom_name);
@@ -225,7 +234,8 @@ void brain_main(unsigned zero, unsigned mach, uintptr_t dt)
                     video_painted = false;
                     action = MENU_RESUME;
                 } else {
-                    menu.status = "COULD NOT LOAD ROM";
+                    menu.status = result == ROM_BOOK_INVALID ? "COULD NOT LOAD BOOK" :
+                                                             "COULD NOT LOAD ROM";
                 }
             }
             if (action == MENU_SAVE_SLOT || action == MENU_LOAD_SLOT) {
