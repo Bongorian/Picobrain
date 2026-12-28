@@ -1,4 +1,5 @@
 #include "board.h"
+#include "sd.h"
 #include <string.h>
 
 void wait_us(unsigned duration)
@@ -206,7 +207,6 @@ bool lcd_present_packed(const uint16_t *pixels, struct Rect region)
 
 void keys_init(void)
 {
-    /* Column 5 stays with the loader's SD configuration. */
     CLEAR(GPIO_OE(4)) = 0x1ff;
     CLEAR(PINCTRL + 0x640) = 0xdf;
     CLEAR(GPIO_OE(2)) = 0x1f0000;
@@ -216,44 +216,53 @@ void keys_init(void)
     SET(PIN_MUX(8)) = 0x3ffff;
     SET(GPIO_OE(2)) = 0x1f0000;
     SET(GPIO_OE(4)) = 0x100;
+    sd_test_key_column();
 }
 
-unsigned keys_read(void)
+KeyMask keys_read(void)
 {
     uint8_t rows[7] = {0};
+    /* The first nibble is the input row. The second selects the output. */
     static const uint8_t positions[] = {
-        [0] = 0x33, [1] = 0x42, [2] = 0x43, [3] = 0x41, [4] = 0x40,
-        [5] = 0x61, [6] = 0x62, [7] = 0x30, [8] = 0x66,
-        [9] = 0x44,
+        0x33, 0x42, 0x43, 0x41, 0x40, 0x61, 0x62, 0x30, 0x66, 0x44,
         0x25, 0x22, 0x24, 0x26, 0x63, 0x13, 0x14, 0x11,
         0x32, 0x34, 0x35, 0x36, 0x60, 0x64, 0x45, 0x31,
-        0x12, 0x10, 0x15, 0x16, 0x20, 0x21,
+        0x12, 0x10, 0x15, 0x16, 0x20, 0x21, 0x51, 0x52, 0x53, 0x54, 0x23, 0x55,
     };
     _Static_assert(sizeof positions == PHYSICAL_KEYS, "keyboard table size");
+    const bool shared = sd_key_column_enabled();
+    unsigned outputs = 0x1f0000;
+    if (shared) outputs |= SD_POWER_PIN;
+    bool shared_high = true;
     for (unsigned col = 0; col < 7; ++col) {
-        if (col == 5) continue;
+        if (col == SD_KEY_COLUMN && !shared) continue;
         const unsigned bank = col == 6 ? 4 : 2;
         const uint32_t mask = col == 6 ? 0x100 : 1u << (16 + col);
-        /* Compare the row before and after driving the selected column high.
-           Float the other columns so simultaneous keys cannot short outputs. */
-        CLEAR(GPIO_OE(2)) = col == 6 ? 0x1f0000 : 0x1f0000 & ~mask;
+        /* Let undriven columns float so a chord cannot short two outputs. */
+        CLEAR(GPIO_OE(2)) = col == 6 ? outputs : outputs & ~mask;
         if (col != 6) CLEAR(GPIO_OE(4)) = 0x100;
         wait_us(32);
         unsigned low = MMIO(GPIO_IN(4));
         SET(GPIO_OUT(bank)) = mask;
-        wait_us(32);
+        wait_us(col == SD_KEY_COLUMN ? 100 : 32);
         rows[col] = MMIO(GPIO_IN(4)) & ~low;
+        if (col == SD_KEY_COLUMN) shared_high = MMIO(GPIO_IN(2)) & SD_POWER_PIN;
         CLEAR(GPIO_OUT(bank)) = mask;
-        SET(GPIO_OE(2)) = 0x1f0000;
+        SET(GPIO_OE(2)) = outputs;
         SET(GPIO_OE(4)) = 0x100;
     }
+    if (shared) {
+        wait_us(2);
+        /* Check the restored low level before the next SD operation. */
+        if (!sd_check_key_column(shared_high)) rows[SD_KEY_COLUMN] = 0;
+    }
     unsigned stuck = rows[0] & rows[1] & rows[2] & rows[3] & rows[4] & rows[6];
-    unsigned result = 0;
+    KeyMask result = 0;
     for (unsigned i = 0; i < sizeof positions; ++i) {
-        unsigned row = positions[i] & 15;
-        unsigned col = positions[i] >> 4;
+        unsigned row = positions[i] >> 4;
+        unsigned col = positions[i] & 15;
         if ((rows[col] & ~stuck) & (1u << (row + (row >= 5))))
-            result |= 1u << i;
+            result |= UINT64_C(1) << i;
     }
     return result;
 }
@@ -264,6 +273,7 @@ static struct {
     enum AdcPhase phase;
     uint32_t since, release_since;
     unsigned x, y;
+    uint32_t saved_source, saved_divider;
     bool initialized, releasing;
     struct Touch touch;
 } pen;
@@ -283,9 +293,12 @@ static void adc_sample(unsigned source)
     SET(LRADC) = ADC_CHANNEL;
 }
 
-struct Touch touch_read(const struct Story *story, uint32_t time)
+struct Touch touch_read(uint32_t time)
 {
     if (!pen.initialized) {
+        if (MMIO(LRADC) & ADC_CHANNEL) return pen.touch;
+        pen.saved_source = MMIO(LRADC + 0x140) & (15u << 24);
+        pen.saved_divider = MMIO(LRADC + 0x20) & (1u << 30);
         CLEAR(LRADC) = SOFT_RESET | CLOCK_GATE | (1u << 22);
         CLEAR(LRADC + 0x20) = 1u << 30;
         electrodes(DETECT);
@@ -302,13 +315,13 @@ struct Touch touch_read(const struct Story *story, uint32_t time)
         if (!(MMIO(LRADC + 0x40) & 1)) {
             /* A resistive panel can briefly drop contact while the pen moves. */
             if (pen.touch.down && !pen.releasing) pen.release_since = time;
-            pen.releasing = pen.touch.down && time-pen.release_since < 8000;
+            pen.releasing = pen.touch.down && time-pen.release_since < 16000;
             if (!pen.releasing) pen.touch.down = false;
             pen.phase = DETECTING;
         } else {
             pen.releasing = false;
             if (pen.phase == RECHECK) {
-                pen.touch = (struct Touch){portrait_touch(story, pen.x, pen.y), true};
+                pen.touch = (struct Touch){.down = true, .raw_x = pen.x, .raw_y = pen.y};
                 pen.phase = DETECTING;
             } else {
                 electrodes(0x050000);
@@ -325,10 +338,14 @@ struct Touch touch_read(const struct Story *story, uint32_t time)
     case SAMPLE_X:
     case SAMPLE_Y:
         if (!(MMIO(LRADC + 0x10) & ADC_CHANNEL)) {
-            if (age < 12000) return pen.touch;
+            if (age < 50000) return pen.touch;
             CLEAR(LRADC) = ADC_CHANNEL;
-            electrodes(DETECT);
-            pen.touch.down = pen.releasing = false;
+            CLEAR(LRADC + 0x10) = ADC_CHANNEL;
+            electrodes(0);
+            CLEAR(LRADC + 0x140) = 15u << 24;
+            SET(LRADC + 0x140) = pen.saved_source;
+            SET(LRADC + 0x20) = pen.saved_divider;
+            pen.touch.down = pen.releasing = pen.initialized = false;
             pen.phase = DETECTING;
             break;
         }

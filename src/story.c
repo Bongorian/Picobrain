@@ -66,6 +66,43 @@ struct Point portrait_touch(const struct Story *s, unsigned rx, unsigned ry)
     };
 }
 
+static int calibration_det(const struct Calibration *c)
+{
+    const int dx = c->raw[1][0]-c->raw[0][0], dy = c->raw[1][1]-c->raw[0][1];
+    const int ex = c->raw[2][0]-c->raw[0][0], ey = c->raw[2][1]-c->raw[0][1];
+    return dx*ey - dy*ex;
+}
+
+bool calibration_valid(const struct Calibration *c)
+{
+    for (unsigned i = 0; i < 3; ++i)
+        if (c->raw[i][0] > 4095 || c->raw[i][1] > 4095) return false;
+    int area = calibration_det(c);
+    return area >= 512*512 || area <= -512*512;
+}
+
+static unsigned clamp_axis(int64_t coordinate, unsigned limit)
+{
+    if (coordinate < 0) return 0;
+    if (coordinate >= limit) return limit-1;
+    return coordinate;
+}
+
+struct Point calibrated_touch(const struct Calibration *c, unsigned rx, unsigned ry)
+{
+    const int dx = c->raw[1][0]-c->raw[0][0], dy = c->raw[1][1]-c->raw[0][1];
+    const int ex = c->raw[2][0]-c->raw[0][0], ey = c->raw[2][1]-c->raw[0][1];
+    const int x = (int)rx-c->raw[0][0], y = (int)ry-c->raw[0][1];
+    const int determinant = calibration_det(c);
+    if (!determinant) return (struct Point){0};
+    return (struct Point){
+        clamp_axis(CAL_LEFT + (int64_t)(x*ey-y*ex)*(CAL_RIGHT-CAL_LEFT)/determinant,
+                   PORTRAIT_W),
+        clamp_axis(CAL_TOP + (int64_t)(dx*y-dy*x)*(CAL_BOTTOM-CAL_TOP)/determinant,
+                   PORTRAIT_H),
+    };
+}
+
 size_t landscape_index(unsigned x, unsigned y)
 {
     return (size_t)(LCD_H - 1 - x) * LCD_W + y;

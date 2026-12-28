@@ -6,28 +6,31 @@ enum RefreshMode { REFRESH_AUTO, REFRESH_FULL, REFRESH_MODES };
 
 struct Settings {
     uint8_t version, display, refresh, binding[GAME_KEYS];
+    uint8_t route, calibrated;
+    struct Calibration calibration;
 };
 
-enum MenuScreen { MENU_HOME, MENU_ROMS, MENU_DISPLAY, MENU_KEYS, MENU_SAVE, MENU_LOAD, MENU_RESET };
+enum MenuScreen { MENU_HOME, MENU_ROMS, MENU_DISPLAY, MENU_KEYS, MENU_SAVE, MENU_LOAD, MENU_RESET, MENU_TOUCH, MENU_AUDIO };
 enum MenuAction { MENU_STAY, MENU_RESUME, MENU_ROM_SELECTED, MENU_SAVE_SLOT,
                   MENU_LOAD_SLOT, MENU_RESET_GAME };
 
-enum { MENU_ROWS = 10, MENU_ROW_TOP = 132, MENU_ROW_STEP = 54, MENU_HOME_STEP = 74 };
+enum { MENU_ROWS = 10, MENU_ROW_TOP = 132, MENU_ROW_STEP = 54, MENU_HOME_STEP = 60 };
 struct Menu {
     enum MenuScreen screen;
-    unsigned selected, first;
+    unsigned selected, first, calibration_step;
     bool waiting, running, card_readable, touch_down;
     const char *status;
     const char *cartridge;
     struct Settings settings;
+    struct Calibration calibration_samples;
     struct Library library;
 };
 
 void menu_init(struct Menu *menu);
 void menu_open(struct Menu *menu, bool running, bool touch_down);
-enum MenuAction menu_input(struct Menu *menu, unsigned presses, struct Touch touch);
+enum MenuAction menu_input(struct Menu *menu, KeyMask presses, struct Touch touch);
 unsigned menu_count(const struct Menu *menu);
 const char *menu_title(const struct Menu *menu);
 const char *menu_label(const struct Menu *menu, unsigned index);
 const char *menu_value(const struct Menu *menu, unsigned index);
-unsigned game_keys(const struct Settings *settings, unsigned physical);
+unsigned game_keys(const struct Settings *settings, KeyMask physical);

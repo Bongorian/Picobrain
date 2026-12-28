@@ -133,13 +133,16 @@ def run(nm, boot=None, mode="demo", model=5, force_full=False, lcd_fault=False, 
         if address == TIMER:
             elapsed += 37
             setreg(TIMER, elapsed)
+        elif address == PIN + 0x920:
+            setreg(address, reg(PIN + 0x720) & reg(PIN + 0xb20) & (1 << 21))
         elif address == PIN + 0x940:
             x, red, _ = input_state()
+            columns = reg(PIN + 0x720) & reg(PIN + 0xb20)
             rows = 0
-            if x and reg(PIN + 0x740) & 0x100 and reg(PIN + 0xb40) & 0x100:
-                rows |= 1 << 2
-            if red and reg(PIN + 0x720) & (1 << 20) and reg(PIN + 0xb20) & (1 << 20):
-                rows |= 1
+            if x and columns & (1 << 18):
+                rows |= 1 << 7
+            if red and columns & (1 << 16):
+                rows |= 1 << 4
             setreg(address, rows | (scenario.rows() if scenario else 0))
         elif address == ADC + 0x40:
             setreg(address, int(input_state()[2] is not None))
@@ -301,7 +304,10 @@ def run(nm, boot=None, mode="demo", model=5, force_full=False, lcd_fault=False, 
     assert len({portrait(frame, 222, 132) for frame in frames[4:]}) >= 3, "VDP did not reflect pen regions"
     assert all(heard_pcm.values()), heard_pcm
     assert totals["video"] == count*240000
-    assert sum(totals.values()) < count*FULL_BYTES*0.45, totals
+    # Input motion uses an atomic full-screen redraw on SH5; the
+    # regularly scheduled game-only updates remain packed.
+    assert lcd_windows.count((0, 0, W, H)) > 2
+    assert sum(totals.values()) < count*FULL_BYTES*0.65, totals
     if not pal:
         picture(Path("build/Picobrain-boot.png"), full_frames[0])
         picture(Path("build/Picobrain-preview.png"), frames[-1])

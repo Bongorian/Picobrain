@@ -1,14 +1,17 @@
 #include "menu.h"
 
-enum { SETTINGS_VERSION = 1 };
+enum { SETTINGS_VERSION = 2 };
+enum { OLD_SETTINGS_SIZE = offsetof(struct Settings, route) };
+_Static_assert(OLD_SETTINGS_SIZE == 12, "legacy settings record");
 static const char *const physical_names[PHYSICAL_KEYS] = {
     "UP", "DOWN", "LEFT", "RIGHT", "ENTER", "Z", "X", "BACKSPACE", "ONSEI", "BACK",
     "F", "J", "G", "D", "C", "U", "Y", "O",
     "M", "N", "B", "V", "SHIFT", "PAGE UP", "SPACE", "MINUS",
-    "I", "P", "T", "R", "L", "K"
+    "I", "P", "T", "R", "L", "K", "Q", "W", "E", "A", "H", "S"
 };
 static const char *const main_items[] = {
-    "RESUME", "ROM LIBRARY", "DISPLAY", "KEY MAPPING", "SAVE STATE", "LOAD STATE", "RESET"
+    "RESUME", "ROM LIBRARY", "DISPLAY", "KEY MAPPING", "SAVE STATE", "LOAD STATE", "RESET",
+    "CALIBRATE PEN", "AUDIO"
 };
 static const char *const key_items[] = {
     "UP", "DOWN", "LEFT", "RIGHT", "RED BUTTON", "PREVIOUS PAGE", "NEXT PAGE",
@@ -25,12 +28,14 @@ static void defaults(struct Settings *settings)
 static bool valid(const struct Settings *settings)
 {
     if (settings->version != SETTINGS_VERSION || settings->display >= DISPLAY_MODES ||
-        settings->refresh >= REFRESH_MODES) return false;
-    unsigned used = KEY_MENU;
+        settings->refresh >= REFRESH_MODES || settings->route >= AUDIO_ROUTES ||
+        settings->calibrated > 1 || (settings->calibrated && !calibration_valid(&settings->calibration)))
+        return false;
+    KeyMask used = KEY_MENU;
     for (unsigned i = 0; i < GAME_KEYS; ++i) {
         unsigned key = settings->binding[i];
-        if (key >= PHYSICAL_KEYS || (used & (1u << key))) return false;
-        used |= 1u << key;
+        if (key >= PHYSICAL_KEYS || (used & (UINT64_C(1) << key))) return false;
+        used |= UINT64_C(1) << key;
     }
     return true;
 }
@@ -39,9 +44,16 @@ void menu_init(struct Menu *menu)
 {
     menu->card_readable = storage_mount();
     defaults(&menu->settings);
-    struct Settings saved;
-    if (storage_load(0, 0, 0, &saved, sizeof saved) && valid(&saved))
+    struct Settings saved = {0};
+    if (storage_load(0, 0, 0, &saved, sizeof saved) && valid(&saved)) {
         menu->settings = saved;
+    } else {
+        defaults(&saved);
+        if (storage_load(0, 0, 0, &saved, OLD_SETTINGS_SIZE) && saved.version == 1) {
+            saved.version = SETTINGS_VERSION;
+            if (valid(&saved)) menu->settings = saved;
+        }
+    }
 }
 
 static void settings_changed(struct Menu *menu)
@@ -61,7 +73,7 @@ void menu_open(struct Menu *menu, bool running, bool touch_down)
     menu->status = NULL;
 }
 
-unsigned game_keys(const struct Settings *settings, unsigned physical)
+unsigned game_keys(const struct Settings *settings, KeyMask physical)
 {
     unsigned keys = 0;
     for (unsigned i = 0; i < GAME_KEYS; ++i)
@@ -78,6 +90,8 @@ unsigned menu_count(const struct Menu *menu)
     case MENU_KEYS: return GAME_KEYS + 1;
     case MENU_SAVE: case MENU_LOAD: return STATE_SLOTS;
     case MENU_RESET: return 2;
+    case MENU_TOUCH: return 0;
+    case MENU_AUDIO: return 1;
     }
     return 0;
 }
@@ -85,7 +99,8 @@ unsigned menu_count(const struct Menu *menu)
 const char *menu_title(const struct Menu *menu)
 {
     static const char *const titles[] = {
-        "PAUSE", "ROM LIBRARY", "DISPLAY", "KEY MAPPING", "SAVE STATE", "LOAD STATE", "RESET GAME"
+        "PAUSE", "ROM LIBRARY", "DISPLAY", "KEY MAPPING", "SAVE STATE", "LOAD STATE", "RESET GAME",
+        "CALIBRATE PEN", "AUDIO"
     };
     return titles[menu->screen];
 }
@@ -100,12 +115,16 @@ const char *menu_label(const struct Menu *menu, unsigned row)
     case MENU_KEYS: return key_items[row];
     case MENU_SAVE: case MENU_LOAD: return slots[row];
     case MENU_RESET: return row ? "RESET CARTRIDGE" : "CANCEL";
+    case MENU_AUDIO: return "OUTPUT";
+    case MENU_TOUCH: break;
     }
     return "";
 }
 
 const char *menu_value(const struct Menu *menu, unsigned row)
 {
+    if (menu->screen == MENU_AUDIO)
+        return menu->settings.route == AUDIO_HEADPHONES ? "HEADPHONES" : "SPEAKER";
     if (menu->screen == MENU_DISPLAY)
         return row ? (menu->settings.refresh == REFRESH_FULL ? "FULL" : "AUTO") :
             scales[menu->settings.display];
@@ -120,6 +139,7 @@ static void select_screen(struct Menu *menu, enum MenuScreen screen)
     menu->screen = screen;
     menu->selected = menu->first = 0;
     menu->status = NULL;
+    menu->calibration_step = 0;
     if (screen == MENU_ROMS) {
         if (!menu->card_readable || !storage_library(&menu->library)) {
             menu->library.count = 0;
@@ -148,11 +168,11 @@ static void rebind(struct Menu *menu, unsigned key)
     else menu->status = NULL;
 }
 
-enum MenuAction menu_input(struct Menu *menu, unsigned presses, struct Touch touch)
+enum MenuAction menu_input(struct Menu *menu, KeyMask presses, struct Touch touch)
 {
     bool tap = touch.down && !menu->touch_down;
     menu->touch_down = touch.down;
-    if ((presses & KEY_MENU) || (tap && menu->screen != MENU_HOME &&
+    if ((presses & KEY_MENU) || (tap && menu->screen != MENU_HOME && menu->screen != MENU_TOUCH &&
                                 touch.pos.y >= 772 && touch.pos.x < 178)) {
         if (menu->waiting) {
             menu->waiting = false;
@@ -165,10 +185,29 @@ enum MenuAction menu_input(struct Menu *menu, unsigned presses, struct Touch tou
         return MENU_STAY;
     }
     if (menu->waiting) {
-        if (presses) rebind(menu, __builtin_ctz(presses));
+        if (presses) rebind(menu, __builtin_ctzll(presses));
         return MENU_STAY;
     }
 
+    if (menu->screen == MENU_TOUCH) {
+        if (tap) {
+            unsigned n = menu->calibration_step++;
+            menu->calibration_samples.raw[n][0] = touch.raw_x;
+            menu->calibration_samples.raw[n][1] = touch.raw_y;
+            if (menu->calibration_step == 3) {
+                if (calibration_valid(&menu->calibration_samples)) {
+                    menu->settings.calibration = menu->calibration_samples;
+                    menu->settings.calibrated = true;
+                    select_screen(menu, MENU_HOME);
+                    settings_changed(menu);
+                } else {
+                    menu->calibration_step = 0;
+                    menu->status = "TRY AGAIN / TAP EACH CROSS";
+                }
+            }
+        }
+        return MENU_STAY;
+    }
     unsigned count = menu_count(menu);
     if (!count) return MENU_STAY;
     bool choose = (presses & KEY_RED) != 0;
@@ -199,9 +238,10 @@ enum MenuAction menu_input(struct Menu *menu, unsigned presses, struct Touch tou
     case MENU_HOME: {
         if (!row) return MENU_RESUME;
         static const enum MenuScreen target[] = {
-            MENU_HOME, MENU_ROMS, MENU_DISPLAY, MENU_KEYS, MENU_SAVE, MENU_LOAD, MENU_RESET
+            MENU_HOME, MENU_ROMS, MENU_DISPLAY, MENU_KEYS, MENU_SAVE, MENU_LOAD, MENU_RESET,
+            MENU_TOUCH, MENU_AUDIO
         };
-        if (row >= 4 && !menu->running) menu->status = "LOAD A CARTRIDGE FIRST";
+        if (row >= 4 && row <= 6 && !menu->running) menu->status = "LOAD A CARTRIDGE FIRST";
         else select_screen(menu, target[row]);
         break;
     }
@@ -225,6 +265,12 @@ enum MenuAction menu_input(struct Menu *menu, unsigned presses, struct Touch tou
         break;
     case MENU_LOAD:
         if (storage_ready()) return MENU_LOAD_SLOT;
+        break;
+    case MENU_AUDIO:
+        menu->settings.route = (menu->settings.route+1) % AUDIO_ROUTES;
+        settings_changed(menu);
+        break;
+    case MENU_TOUCH:
         break;
     case MENU_RESET:
         if (row) return MENU_RESET_GAME;

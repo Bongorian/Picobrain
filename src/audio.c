@@ -11,10 +11,27 @@ static struct Descriptor { uint32_t next, command, buffer, unused; }
 static uint32_t playback[DMA_DEPTH][BLOCK] __attribute__((aligned(32)));
 static int16_t pcm_ring[PCM_CAP];
 static unsigned head, tail, dma_slot, dma_feeds;
-static bool dma_on, codec_on;
+static bool dma_on, codec_on, route_saved;
+static uint8_t saved_route[4];
+static bool feed_dma(void);
+
+enum { DAC_GAIN = 0x9f };
+
+static const struct RouteRegister {
+    uint8_t bank, reg, mask, value;
+} route_registers[] = {
+    {1, 0x20, 0xff, 0x00},
+    {1, 0x82, 0xff, 0x11},
+    {2, 0x04, 0x04, 0x04},
+    {2, 0x20, 0xff, 0x04},
+};
+_Static_assert(sizeof saved_route == sizeof route_registers / sizeof *route_registers,
+               "codec route snapshot");
 
 static void gpio_line(uint32_t pin, bool high)
 {
+    /* During codec transactions the I2S stream still needs DMA tokens. */
+    if (dma_on) feed_dma();
     if (high) CLEAR(GPIO_OE(3)) = pin;
     else SET(GPIO_OE(3)) = pin;
     wait_us(5);
@@ -26,6 +43,7 @@ static bool i2c_clock(void)
     uint32_t start = now_us();
     while (!(MMIO(GPIO_IN(3)) & SCL))
         if (now_us() - start >= 1000) return false;
+    wait_us(5);
     return true;
 }
 
@@ -40,10 +58,11 @@ static bool i2c_start(void)
 
 static bool i2c_stop(void)
 {
+    gpio_line(SCL, false);
     gpio_line(SDA, false);
     bool ok = i2c_clock();
     gpio_line(SDA, true);
-    return ok;
+    return ok && (MMIO(GPIO_IN(3)) & SDA);
 }
 
 static int i2c_bit(bool release)
@@ -100,7 +119,7 @@ static bool dma_reset(void)
     return true;
 }
 
-static bool dma_start(void)
+static bool dma_prime(void)
 {
     CLEAR(APBX) = 0x80000000u;
     CLEAR(APBX) = 0x40000000u;
@@ -134,34 +153,72 @@ static bool dma_start(void)
     return true;
 }
 
+static void dma_stop(void)
+{
+    if (!dma_on) return;
+    dma_on = false;
+    const uint32_t start = now_us();
+    while (dma_queued() && now_us() - start < 50000) {}
+    if (dma_queued() && !dma_reset()) SET(APBX + 0x30) = DMA_CH;
+    CLEAR(SAIF) = 1;
+}
+
+static bool dma_start(void)
+{
+    /* A startup underrun can occur before SAIF and DMA are synchronized.
+       Retry with the codec muted, and stop on an APBX bus error. */
+    for (unsigned attempt = 0; attempt < 3; ++attempt) {
+        if (!dma_prime()) return false;
+        wait_us(250);
+        if (MMIO(APBX + 0x20) & DMA_CH) {
+            dma_stop();
+            return false;
+        }
+        if (!(MMIO(SAIF + 0x10) & 0x60)) return true;
+        dma_stop();
+    }
+    return false;
+}
+
 bool audio_active(void)
 {
     return dma_on;
 }
 
+static bool dma_healthy(unsigned queued)
+{
+    return queued && queued <= DMA_DEPTH &&
+           !(MMIO(APBX + 0x20) & DMA_CH) && !(MMIO(SAIF + 0x10) & 0x60);
+}
+
+static bool feed_dma(void)
+{
+    for (unsigned i = 0; i < DMA_DEPTH; ++i) {
+        unsigned queued = dma_queued();
+        if (!dma_healthy(queued)) return false;
+        if (queued == DMA_DEPTH) return true;
+
+        for (unsigned j = 0; j < BLOCK; ++j) {
+            uint16_t sample = 0;
+            if (head != tail) {
+                sample = pcm_ring[tail];
+                tail = (tail + 1) % PCM_CAP;
+            }
+            playback[dma_slot][j] = sample | ((uint32_t)sample << 16);
+        }
+        publish_dma();
+        unsigned remaining = dma_queued();
+        if (!dma_healthy(remaining) || remaining > queued) return false;
+        MMIO(DMA_SEMA) = 1;
+        dma_slot = (dma_slot + 1) % DMA_DEPTH;
+        ++dma_feeds;
+    }
+    return true;
+}
+
 void audio_service(void)
 {
-    if (!dma_on) return;
-    unsigned queued = dma_queued();
-    if (!queued || queued > DMA_DEPTH || (MMIO(APBX + 0x20) & DMA_CH) ||
-        (MMIO(SAIF + 0x10) & 0x60)) {
-        audio_stop();
-        return;
-    }
-    if (queued == DMA_DEPTH) return;
-
-    for (unsigned i = 0; i < BLOCK; ++i) {
-        uint16_t sample = 0;
-        if (head != tail) {
-            sample = pcm_ring[tail];
-            tail = (tail + 1) % PCM_CAP;
-        }
-        playback[dma_slot][i] = sample | ((uint32_t)sample << 16);
-    }
-    publish_dma();
-    MMIO(DMA_SEMA) = 1;
-    dma_slot = (dma_slot + 1) % DMA_DEPTH;
-    ++dma_feeds;
+    if (dma_on && !feed_dma()) audio_stop();
 }
 
 void audio_push(const int16_t *pcm, unsigned samples)
@@ -180,50 +237,114 @@ static bool warmup(void)
 {
     const uint32_t start = now_us();
     const unsigned initial = dma_feeds;
-    do { audio_service(); } while (dma_on && now_us() - start < 100000);
-    return dma_on && dma_feeds - initial >= 12;
+    do {
+        if (!feed_dma()) return false;
+    } while (now_us() - start < 100000);
+    return dma_feeds - initial >= 12;
 }
 
-bool audio_start(void)
+static bool select_dac_route(void)
+{
+    for (unsigned i = 0; i < sizeof saved_route; ++i) {
+        const struct RouteRegister *r = &route_registers[i];
+        if (!codec_write(0x1c, r->bank)) return false;
+        int old = codec_read(r->reg);
+        if (old < 0) return false;
+        saved_route[i] = old;
+    }
+    route_saved = true;
+    for (unsigned i = 0; i < sizeof saved_route; ++i) {
+        const struct RouteRegister *r = &route_registers[i];
+        unsigned value = (saved_route[i] & ~r->mask) | r->value;
+        if (!codec_write(0x1c, r->bank) || !codec_write(r->reg, value)) return false;
+    }
+    return codec_write(0x1c, 0);
+}
+
+static bool restore_dac_route(void)
+{
+    if (!route_saved) return true;
+    bool ok = true;
+    for (unsigned i = 0; i < sizeof saved_route; ++i) {
+        const struct RouteRegister *r = &route_registers[i];
+        if (!codec_write(0x1c, r->bank) || !codec_write(r->reg, saved_route[i]))
+            ok = false;
+    }
+    ok &= codec_write(0x1c, 0);
+    if (ok) route_saved = false;
+    return ok;
+}
+
+static bool stop_codec(void)
+{
+    if (!codec_write(0x1c, 0)) return false;
+    bool ok = codec_write(0x68, 0x10);
+    int amp = codec_read(0x26);
+    ok &= codec_write(0x26, amp < 0 ? 4 : amp & ~2);
+    /* Switch off the amplifiers before dropping their supply. */
+    if (!codec_write(0x20, 0x0a)) return false;
+    ok &= codec_write(0x12, 0x00);
+    ok &= codec_write(0x22, 0x00);
+    ok &= codec_write(0x24, 0x00);
+    ok &= codec_write(0x20, 0x00);
+    return restore_dac_route() && ok;
+}
+
+bool audio_start(enum AudioRoute route)
 {
     if (dma_on) return true;
+    if (route >= AUDIO_ROUTES) return false;
+    if (codec_on) {
+        audio_stop();
+        if (codec_on) return false;
+    }
     CLEAR(GPIO_OE(3)) = SCL | SDA;
     CLEAR(GPIO_OUT(3)) = SCL | SDA;
     SET(PIN_MUX(7)) = 0xf0000;
     wait_us(20);
-    if (codec_read(0x1c) != 0) return false;
+    if ((MMIO(GPIO_IN(3)) & (SCL | SDA)) != (SCL | SDA) || codec_read(0x1c) != 0) return false;
     int format = codec_read(0x60);
     if (format != 0x80 && format != 0xc0) return false;
     codec_on = true;
 
-    /* BU26154 map 0, 1 and 2. Bring up the DAC muted with the speaker amp off. */
+    /* Ensure both amplifiers are off and the output is muted before routing. */
+    int amp = codec_read(0x26), power = codec_read(0x20);
+    if (amp < 0 || power < 0 || !codec_write(0x68, 0x10) ||
+        !codec_write(0x26, amp & ~2) || !codec_write(0x20, power & 0x3f))
+        goto failure;
     static const uint8_t configure[][2] = {
-        {0x68,0x10},{0x26,0x04},{0x12,0},{0x20,0},
-        {0x1c,1},{0x20,0},{0x82,0x11},{0x84,4},{0x1c,2},{0x20,4},{0x1c,0},
-        {0x60,0x80},{0x62,0x80},{0x3a,2},{0x26,0x15},{0x3e,0x9f},
+        {0x12,0},{0x1c,1},{0x84,4},{0x1c,0},{0x60,0x80},{0x62,0x80},{0x3a,2},
     };
     for (unsigned i = 0; i < sizeof configure / sizeof configure[0]; ++i)
         if (!codec_write(configure[i][0], configure[i][1])) goto failure;
-    if (!dma_start()) goto failure;
+    if (!select_dac_route() || !codec_write(0x26, route == AUDIO_SPEAKER ? 0x15 : 4) ||
+        !codec_write(0x3e, DAC_GAIN) || !dma_start())
+        goto failure;
 
     static const uint8_t dsp[][2] = {
         {0x12,0},{0x0c,1},{0,7},{0x0e,6},{0x60,0x80},{0x62,0x80},
         {0x64,0},{0x66,1},{0x58,0x20},{0x0c,5},
         {0x12,0},{0x20,9},{0x22,0},{0x24,6},{0x14,0x20},{0x68,0x10},
     };
-    for (unsigned i = 0; i < sizeof dsp / sizeof dsp[0]; ++i) {
-        if (!codec_write(dsp[i][0], dsp[i][1])) goto failure;
-        audio_service();
-    }
+    for (unsigned i = 0; i < sizeof dsp / sizeof dsp[0]; ++i)
+        if (!codec_write(dsp[i][0], dsp[i][1]) || !feed_dma()) goto failure;
     if (!warmup() || !codec_write(0x20,10) || !codec_write(0x12,2) || !warmup())
         goto failure;
 
-    if (!codec_write(0x1c,1) || !codec_write(0x82,0x11) || !codec_write(0x84,5) ||
-        !codec_write(0x1c,0) || !codec_write(0x26,0x15) || !codec_write(0x3a,7) ||
-        !codec_write(0x3e,0x9f) || !codec_write(0x26,0x17) || !codec_write(0x68,0))
+    const unsigned final_power = route == AUDIO_HEADPHONES ? 0xca : 10;
+    const unsigned final_amp = route == AUDIO_HEADPHONES ? 4 : 0x17;
+    if (route == AUDIO_SPEAKER && (!codec_write(0x1c,1) || !codec_write(0x82,0x11) ||
+        !codec_write(0x84,5) || codec_read(0x82) != 0x11 || codec_read(0x84) != 5 ||
+        !codec_write(0x1c,0) || !codec_write(0x26,0x15) || !codec_write(0x3a,7)))
         goto failure;
-    audio_service();
-    return dma_on;
+    if (!codec_write(0x20,final_power) || !codec_write(0x26,final_amp) ||
+        !codec_write(0x3e,DAC_GAIN) || codec_read(0x20) != (int)final_power ||
+        codec_read(0x26) != (int)final_amp || codec_read(0x3e) != DAC_GAIN || !feed_dma() ||
+        !codec_write(0x68,0))
+        goto failure;
+    int mute = codec_read(0x68);
+    if (mute < 0 || (mute & 0x10) || !feed_dma()) goto failure;
+    return true;
 failure:
     audio_stop();
     return false;
@@ -231,19 +352,7 @@ failure:
 
 void audio_stop(void)
 {
-    if (codec_on && codec_write(0x1c,0)) {
-        codec_write(0x68,0x10);
-        codec_write(0x26,0x04);
-        codec_write(0x12,0);
-        codec_write(0x20,0);
-    }
-    codec_on = false;
-    if (dma_on) {
-        dma_on = false;
-        uint32_t start = now_us();
-        while (dma_queued() && now_us() - start < 50000) {}
-        if (dma_queued() && !dma_reset()) SET(APBX + 0x30) = DMA_CH;
-        CLEAR(SAIF) = 1;
-    }
+    if (codec_on && (stop_codec() || stop_codec())) codec_on = false;
+    dma_stop();
     CLEAR(GPIO_OE(3)) = SCL | SDA;
 }

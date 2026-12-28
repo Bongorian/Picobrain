@@ -15,11 +15,15 @@ enum Key {
     KEY_PREV = 32, KEY_NEXT = 64, KEY_RESET = 128, KEY_SOUND = 256, KEY_MENU = 512,
 };
 
-enum { GAME_KEYS = 9, PHYSICAL_KEYS = 32 };
+enum { GAME_KEYS = 9, PHYSICAL_KEYS = 38 };
+typedef uint64_t KeyMask;
 
 struct Point { unsigned x, y; };
 struct Rect { unsigned x, y, w, h; };
-struct Touch { struct Point pos; bool down; };
+struct Touch { struct Point pos; bool down; uint16_t raw_x, raw_y; };
+enum { CAL_LEFT = 56, CAL_RIGHT = PORTRAIT_W - 57, CAL_TOP = 128, CAL_BOTTOM = 736 };
+struct Calibration { uint16_t raw[3][2]; };
+enum AudioRoute { AUDIO_SPEAKER, AUDIO_HEADPHONES, AUDIO_ROUTES };
 enum Surface { SURFACE_NONE, SURFACE_BOOK, SURFACE_PAD };
 struct Pen { unsigned x, y; bool down; };
 struct Contact { enum Surface surface; bool down; };
@@ -33,6 +37,8 @@ struct Story {
 
 bool story_open(struct Story *story, const void *data, size_t size);
 struct Point portrait_touch(const struct Story *story, unsigned rx, unsigned ry);
+bool calibration_valid(const struct Calibration *calibration);
+struct Point calibrated_touch(const struct Calibration *calibration, unsigned rx, unsigned ry);
 size_t landscape_index(unsigned x, unsigned y);
 struct Rect rect_union(struct Rect a, struct Rect b);
 struct Pen story_pen(struct Contact *contact, struct Touch touch);

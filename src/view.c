@@ -287,6 +287,19 @@ void view_video(uint16_t *out, unsigned stride, const struct Video *v)
     view_video_scaled(out, stride, v, DISPLAY_FIT);
 }
 
+void view_calibration(uint16_t *fb, unsigned step, const char *status)
+{
+    static const struct Point targets[] = {{CAL_LEFT, CAL_TOP}, {CAL_RIGHT, CAL_TOP},
+                                            {CAL_LEFT, CAL_BOTTOM}};
+    const struct Point p = targets[step];
+    box(fb, 0, 0, PORTRAIT_W, PORTRAIT_H, CASE);
+    centered(fb, 42, "CALIBRATE PEN", TEXT, 3);
+    box(fb, p.x-14, p.y-14, 29, 29, RIM);
+    box(fb, p.x-11, p.y-1, 23, 3, ACCENT);
+    box(fb, p.x-1, p.y-11, 3, 23, ACCENT);
+    centered(fb, 801, status ? status : "TAP THE CROSS / BACK TO CANCEL", ACCENT, 2);
+}
+
 void view_menu(uint16_t *fb, const struct MenuView *menu)
 {
     box(fb, 0, 0, PORTRAIT_W, PORTRAIT_H, CASE);

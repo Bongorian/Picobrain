@@ -45,7 +45,7 @@ int main(void)
     assert(!story_open(&story, bundle, sizeof bundle));
 
     struct Contact contact = {0};
-    struct Touch t = {{BOOK_X, BOOK_Y}, true};
+    struct Touch t = {.pos = {BOOK_X, BOOK_Y}, .down = true};
     struct Pen pen = story_pen(&contact, t);
     assert(pen.down && pen.x == 0x03c && pen.y == 0x2f8);
     t.pos.y = PAD_Y;
@@ -54,9 +54,16 @@ int main(void)
     assert(story_pen(&contact, t).down);
     t.down = false;
     assert(!story_pen(&contact, t).down);
-    t = (struct Touch){{PAD_X+PAD_W-1, PAD_Y+PAD_H-1}, true};
+    t = (struct Touch){.pos = {PAD_X+PAD_W-1, PAD_Y+PAD_H-1}, .down = true};
     pen = story_pen(&contact, t);
     assert(pen.down && pen.x == 0x17c && pen.y == 0x2f7);
+    const struct Calibration cal = {.raw = {{500, 3500}, {550, 600}, {3650, 3450}}};
+    assert(calibration_valid(&cal));
+    const struct Point corner = calibrated_touch(&cal, 3650, 3450);
+    assert(corner.x == CAL_LEFT && corner.y == CAL_BOTTOM);
+    const struct Point other = calibrated_touch(&cal, 550, 600);
+    assert(other.x == CAL_RIGHT && other.y == CAL_TOP);
+    assert(!calibration_valid(&(struct Calibration){0}));
     assert(page_move(0, KEY_PREV) == 0 && page_move(1, KEY_PREV) == 0);
     assert(page_move(0, KEY_NEXT) == 1 && page_move(6, KEY_NEXT) == 6);
     assert(page_move(3, KEY_PREV | KEY_NEXT) == 3);

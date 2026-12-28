@@ -19,6 +19,7 @@ struct MenuView {
 };
 
 extern const struct Rect view_screen, view_tv, view_spread, view_sound, view_menu_button, view_red_button;
+void view_calibration(uint16_t *fb, unsigned step, const char *status);
 void view_menu(uint16_t *fb, const struct MenuView *menu);
 void view_boot(uint16_t *fb);
 void view_background(uint16_t *fb, enum LaunchMode mode);

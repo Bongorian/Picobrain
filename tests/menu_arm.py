@@ -5,7 +5,7 @@ import sys
 from zlib import crc32
 
 from unicorn import UC_HOOK_CODE, UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE
-from unicorn.arm_const import UC_ARM_REG_LR, UC_ARM_REG_R0, UC_ARM_REG_R1
+from unicorn.arm_const import UC_ARM_REG_LR, UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2
 
 from arm import PIN, TV_WINDOW, portrait, picture, run
 
@@ -13,8 +13,8 @@ SSP = 0x80012000
 RUN, PRESENT, EMPTY = 1 << 29, 1 << 29, 1 << 5
 DATA, STATUS, R1 = SSP+0x90, SSP+0x100, SSP+0xa0
 BOOT, SAVE = 2048, 133120
-KEYS = {"U": (3, 3), "D": (4, 2), "L": (4, 3), "R": (4, 1),
-        "E": (4, 0), "B": (4, 4), "X": (6, 2), "C": (6, 3)}
+KEYS = {"U": (3, 3), "D": (2, 4), "L": (3, 4), "R": (1, 4),
+        "E": (0, 4), "B": (4, 4), "X": (2, 6), "C": (3, 6), "T": (5, 1)}
 ZERO = bytes(512)
 
 
@@ -91,6 +91,7 @@ class MenuTrial:
         self.loads, self.resets, self.writes, self.restores = 0, 0, 0, []
         self.frames = 0
         self.audio_lengths = set()
+        self.shared_key_seen = False
         self.saved = None
         self.restore_result = None
         self.tv = None
@@ -108,6 +109,7 @@ class MenuTrial:
         cpu.hook_add(UC_HOOK_MEM_READ, self.sd_read, begin=DATA, end=DATA)
         cpu.hook_add(UC_HOOK_MEM_WRITE, self.sd_write, begin=DATA, end=DATA)
         self.hook("keys_read", self.advance)
+        self.hook("game_keys", self.map_keys)
         self.hook("emulator_frame", self.frame)
         self.hook("emulator_load", self.load)
         self.hook("emulator_reset", self.reset)
@@ -202,6 +204,10 @@ class MenuTrial:
         if success and self.expected:
             assert self.core_state() == self.expected, "restored core differs from saved core"
 
+    def map_keys(self, cpu, *_):
+        if cpu.reg_read(UC_ARM_REG_R2) & (1 << 28):
+            self.shared_key_seen = True
+
     def frame(self, cpu, *_):
         self.page = cpu.reg_read(UC_ARM_REG_R1)
         self.frames += 1
@@ -254,7 +260,7 @@ def main(nm, boot):
         *keys("BDDEEBB"), native,  # Only the native game area is transferred.
         *keys("BDDEDEBB"), full,
         *keys("BDDDE" + "D"*6 + "ECBB"),  # NEXT PAGE bound to C.
-        *keys("X"), page(0), *keys("C"), page(1),
+        *keys("TX"), page(0), *keys("C"), page(1),
         *keys("BDDDDEE"),  # Save page 1.
         *keys("BBCC"), page(3),
         *keys("BDDDDEE"),  # Save another generation.
@@ -268,6 +274,7 @@ def main(nm, boot):
     assert first.loads == 4 and first.resets == 1, (first.loads, first.resets)
     assert first.restores == [True, False], first.restores
     assert first.saved and first.writes < 500, first.writes
+    assert first.shared_key_seen, "could not sample the SD-shared keyboard column"
     # Simulate an older, dense bank alongside a newer sparse bank. Loading
     # falls back to the dense bank after its newer sibling is corrupted.
     legacy = disk[SAVE+5]
@@ -290,7 +297,26 @@ def main(nm, boot):
     fallback = MenuTrial(sd_disk(pack), [None]*7, writing=False)
     run(nm, boot, mode="invalid", scenario=fallback)
     assert fallback.loads == 1 and fallback.page == 0
-    print("ARM926 menu, pen, ROM fallback, fragment reads, remapping, reset, and SD persistence: OK")
+
+    calibrated_card = sd_disk(pack)
+    legacy_settings = bytes([1, 0, 0, 0, 1, 2, 3, 4, 5, 14, 7, 8])
+    legacy_header = bytearray(512)
+    struct.pack_into("<6I", legacy_header, 0, 0x31534250, 1, 0, 0,
+                     len(legacy_settings), crc32(legacy_settings))
+    struct.pack_into("<I", legacy_header, 24, crc32(legacy_header[:24]))
+    calibrated_card[SAVE+1] = legacy_header
+    calibrated_card[SAVE+2] = bytearray(legacy_settings.ljust(512, b"\0"))
+    calibration = MenuTrial(calibrated_card, [
+        None, *keys("C"), page(1),
+        *keys("B" + "D"*7 + "E"),
+        (56, 128), None, (423, 128), None, (56, 736), None,
+        *keys("D"*8 + "EEBB"), *keys("C"), page(2),
+    ])
+    run(nm, boot, scenario=calibration)
+    settings = calibrated_card[SAVE+2]
+    assert settings[0] == 2 and settings[9] == 14
+    assert settings[12] == 1 and settings[13] == 1, settings[:14]
+    print("ARM926 menu, pen, ROM fallback, remapping, calibration, audio settings and SD persistence: OK")
 
 
 if __name__ == "__main__":

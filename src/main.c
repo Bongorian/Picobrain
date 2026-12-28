@@ -22,29 +22,37 @@ static bool inside(struct Rect r, struct Point point)
 
 static struct {
     struct Touch touch;
-    unsigned physical, previous_raw, presses;
+    KeyMask physical, previous_raw, presses;
     uint32_t next_scan;
     bool red_tap;
 } input;
 
 static void poll_input(uint32_t now)
 {
-    struct Touch touch = touch_read(&story, now);
+    struct Touch touch = touch_read(now);
+    if (touch.down) {
+        const bool default_story = !story.left && !story.bottom &&
+                                   story.right == 4095 && story.top == 4095;
+        touch.pos = default_story && menu.settings.calibrated
+            ? calibrated_touch(&menu.settings.calibration, touch.raw_x, touch.raw_y)
+            : portrait_touch(&story, touch.raw_x, touch.raw_y);
+    }
     if (touch.down && !input.touch.down && inside(view_red_button, touch.pos))
         input.red_tap = true;
     input.touch = touch;
     if ((int32_t)(now - input.next_scan) < 0) return;
-    unsigned raw = keys_read();
+    KeyMask raw = keys_read();
     input.next_scan = now + 5000;
-    if (raw == input.previous_raw && raw != input.physical) {
-        input.presses |= raw & ~input.physical;
-        input.physical = raw;
-    }
+    KeyMask agreed = ~(raw ^ input.previous_raw);
+    KeyMask stable = (raw & agreed) | (input.physical & ~agreed);
+    input.presses |= stable & ~input.physical;
+    input.physical = stable;
     input.previous_raw = raw;
 }
 
 void emulator_poll_input(void)
 {
+    audio_service();
     poll_input(now_us());
 }
 
@@ -57,6 +65,10 @@ static void identify_rom(void)
 
 static void menu_draw(void)
 {
+    if (menu.screen == MENU_TOUCH) {
+        view_calibration(framebuffer, menu.calibration_step, menu.status);
+        return;
+    }
     struct MenuView view = {
         .title = menu_title(&menu), .cartridge = menu.cartridge, .status = menu.status,
         .selected = menu.selected-menu.first, .root = menu.screen == MENU_HOME,
@@ -141,7 +153,7 @@ void brain_main(unsigned zero, unsigned mach, uintptr_t dt)
         uint32_t now = now_us();
         poll_input(now);
         struct Touch touch = input.touch;
-        unsigned presses = input.presses;
+        KeyMask presses = input.presses;
         input.presses = 0;
         bool red_tap = input.red_tap;
         input.red_tap = false;
@@ -210,7 +222,7 @@ void brain_main(unsigned zero, unsigned mach, uintptr_t dt)
                 suppress_keys = input.physical != 0;
                 latched_buttons = 0;
                 suppress_touch = touch.down;
-                if (resume_sound) audio_start();
+                if (resume_sound) audio_start(menu.settings.route);
                 shown_audio = audio_active();
                 launch.full_refresh = forced_full || lcd_fallback || menu.settings.refresh == REFRESH_FULL;
                 fps = running ? emulator_fps() : 60;
@@ -249,7 +261,7 @@ void brain_main(unsigned zero, unsigned mach, uintptr_t dt)
         }
         if (running && (actions & KEY_SOUND)) {
             if (audible) audio_stop();
-            else audio_start();
+            else audio_start(menu.settings.route);
             audible = audio_active();
             next_frame = now = now_us();
         }
@@ -305,6 +317,19 @@ void brain_main(unsigned zero, unsigned mach, uintptr_t dt)
             shown_surface = surface;
             shown_point = touch.pos;
             next_ui = now + 16000;
+        }
+        /* Keep cursor erasure and painting in a single panel update. A
+           pen move can otherwise leave a band on the SH5 LCD. */
+        if (ui_due && moved) {
+            if (pending_frame || video_painted) paint_tv_in_frame();
+            if (pending_frame) {
+                video_painted = true;
+                next_video = now + frame_us;
+                pending_frame = false;
+            }
+            if (!present(view_screen, &launch.full_refresh)) return;
+            deferred_ui = (struct Rect){0};
+            continue;
         }
         if (pending_frame && (!dirty.w || launch.full_refresh ||
                               (int32_t)(now - next_video) >= (int32_t)frame_us)) {
