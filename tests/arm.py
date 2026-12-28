@@ -7,7 +7,7 @@ import zlib
 from zipfile import ZipFile
 
 from unicorn import UC_ARCH_ARM, UC_HOOK_CODE, UC_HOOK_MEM_READ, UC_HOOK_MEM_WRITE, UC_MODE_ARM, Uc
-from unicorn.arm_const import UC_ARM_REG_LR, UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_CPU_ARM_926
+from unicorn.arm_const import UC_ARM_REG_LR, UC_ARM_REG_PC, UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_CPU_ARM_926
 
 BASE, PACK, DEMO, DTB = 0x42000000, 0x43000000, 0x43800000, 0x47b65000
 LCD, TIMER, PIN, ADC = 0x80030000, 0x8001c0c0, 0x80018000, 0x80050000
@@ -53,7 +53,8 @@ def device_tree(model, boot):
     return header + reserve + tree + names
 
 
-def run(nm, boot=None, mode="demo", model=5, force_full=False, lcd_fault=False, pal=False, scenario=None, slow_input=False):
+def run(nm, boot=None, mode="demo", model=5, force_full=False, lcd_fault=False,
+        pal=False, scenario=None, slow_input=False, check_alignment=False):
     image = Path("build/brain.zImage").read_bytes()
     assert struct.unpack_from("<III", image, 36) == (0x016f2818, BASE, BASE+len(image))
     addresses = {}
@@ -70,6 +71,19 @@ def run(nm, boot=None, mode="demo", model=5, force_full=False, lcd_fault=False, 
         story = story[:region] + b"E" + story[region+1:]
     cpu = Uc(UC_ARCH_ARM, UC_MODE_ARM)
     cpu.ctl_set_cpu_model(UC_CPU_ARM_926)
+    if check_alignment:
+        # U-Boot hands over with SCTLR.A set. Unicorn can still allow
+        # unaligned SDRAM reads with the MMU off, so check the bus addresses.
+        control = cpu.cpr_read(15, 0, 1, 0, 0, 0, False)
+        cpu.cpr_write(15, 0, 1, 0, 0, 0, False, control | 2)
+
+        def aligned_access(uc, _kind, address, size, _value, _data):
+            if size in (2, 4, 8) and address % min(size, 4):
+                pc = uc.reg_read(UC_ARM_REG_PC)
+                raise AssertionError(f"unaligned {size}-byte access at {address:#x}, PC {pc:#x}")
+
+        cpu.hook_add(UC_HOOK_MEM_READ | UC_HOOK_MEM_WRITE, aligned_access,
+                     begin=BASE, end=DTB+0xffff)
     cpu.mem_map(BASE, 0x3000000 if scenario else 0x2000000)
     cpu.mem_map(DTB, 0x10000)
     cpu.mem_map(0x80000000, 0x100000)
@@ -323,6 +337,7 @@ if __name__ == "__main__":
     run(nm, boot, mode="empty")
     run(nm, boot, mode="invalid")
     run(nm, boot, mode="fallback")
+    run(nm, boot, mode="story", check_alignment=True)
     run(nm, boot, mode="story", force_full=True)
     run(nm, boot, mode="story", lcd_fault=True)
     run(nm, boot, mode="story", lcd_fault="stuck")

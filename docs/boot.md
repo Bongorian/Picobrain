@@ -82,6 +82,8 @@ PicoDriveのARM向け描画ルーチンを有効にし、同じVJ Machine ROMを
 
 描画と縦変換を合わせると、ページ0の原寸表示では平均命令数が約24%減りました。ARM版の描画ルーチンは緑の階調がC版とわずかに異なります。診断カートリッジが生成したPSG・ADPCMサンプルはNTSC・PALとも変更前と一致し、VJ Machineのステート保存とリセット後の復元も確認しました。v0.5.0の実機フレームレートとスピーカー出力は未計測です。
 
+PW-SH5のU-Bootは、ARM926のアラインメント検査を有効にして起動します。v0.5.0では最初のゲーム描画でアラインメント例外が発生しました。v0.5.1では該当する1バイトの値をバイト命令で読み出し、起動試験にメモリアクセスの境界チェックを加えました。[U-BootのARM926初期化](https://github.com/brain-hackers/u-boot-brain/blob/e8fc0d0cf39d9cd06245ef1777d1cf54258e5cb6/arch/arm/cpu/arm926ejs/start.S#L89-L101)
+
 ## PW-SH5の周辺機器
 
 キー行列は入力行と出力列を区別して読みます。SDの電源制御と共用する列は、切り替えの前後でSDのMBRが一致し、ピンが低レベルへ戻ることを確認できた場合に使います。SDの転送はピンを戻してから実行します。[binar-yのSD・キー走査](https://github.com/Bongorian/binar-y/blob/e4b7bac8710a6005b192d0810872301b653724ae/src/sd.c)

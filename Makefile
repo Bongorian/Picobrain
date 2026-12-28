@@ -37,6 +37,14 @@ build/core/pico_int_offs.h: tools/render-offsets.c Makefile
 	$(ARM) $(CORE_CFLAGS) -S $< -o $@.s -MF build/core/render-offsets.d -MT $@
 	sed -n 's/^[[:space:]]*\(#define OFS_.*\)/\1/p' $@.s > $@
 
+build/core/pico/draw_arm.S: $(PICO)/pico/draw_arm.S patches/draw-arm-alignment.patch
+	@mkdir -p $(@D)
+	tr -d '\r' < $< > $@
+	patch --no-backup-if-mismatch --fuzz=0 $@ patches/draw-arm-alignment.patch
+
+build/core/pico/draw_arm.o: build/core/pico/draw_arm.S build/core/pico_int_offs.h
+	$(ARM) $(ARCH) -Ibuild/core -c $< -o $@
+
 build/core/pico/%_arm.o: $(PICO)/pico/%_arm.S build/core/pico_int_offs.h
 	@mkdir -p $(@D)
 	$(ARM) $(ARCH) -Ibuild/core -c $< -o $@

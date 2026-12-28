@@ -1,0 +1,8 @@
+Read PicoMisc.hardware as a byte. The PW-SH5 bootloader enables ARM926
+alignment checking, and the byte field is not at a word-aligned offset.
+
+--- a/pico/draw_arm.S
++++ b/pico/draw_arm.S
+@@ -1714 +1714 @@ FinalizeLine555:
+-    ldr     r2, [r8, #OFS_Pico_m_hardware]
++    ldrb    r2, [r8, #OFS_Pico_m_hardware]

@@ -73,7 +73,7 @@ python3 tools/pack.py my-cart.pco STORY.BIN --page 0=cover.png --page 1=spread01
 BrainLILOとU-Bootで起動し、PicoDriveをARM926EJ-S上でベアメタル実行します。Linuxでは、Arm GNU Toolchainとnewlib、ホスト用のC/C++コンパイラ、Git、Python 3を使います。
 
 ```sh
-sudo apt install build-essential git gcc-arm-none-eabi binutils-arm-none-eabi \
+sudo apt install build-essential git patch gcc-arm-none-eabi binutils-arm-none-eabi \
   libnewlib-arm-none-eabi libnewlib-dev python3-venv
 make deps
 make -j
