@@ -1,7 +1,8 @@
 """Install the PW-SH5 boot components under Picobrain's own SD paths."""
 import struct
+from io import BytesIO
 from pathlib import Path
-from zipfile import ZipFile
+from zipfile import ZIP_DEFLATED, ZipFile
 
 APP_PATH = Path("アプリ/Picobrain")
 BOOT_PATH = Path("PICO5X")
@@ -26,6 +27,15 @@ def pe_checksum(data):
     total = (total & 0xffff) + (total >> 16)
     total = (total & 0xffff) + (total >> 16)
     return data[:offset] + struct.pack("<I", total + len(data)) + data[offset+4:]
+
+
+def install_boot_sources(bundle, target):
+    guide = Path(__file__).resolve().parents[1] / "docs" / "boot-components.md"
+    with ZipFile(BytesIO(bundle)) as original, ZipFile(target, "w", ZIP_DEFLATED) as output:
+        for entry in original.infolist():
+            if entry.filename != "README.md":
+                output.writestr(entry, original.read(entry))
+        output.write(guide, "README.md")
 
 
 def install_boot(boot, root, config, firmware):
@@ -57,7 +67,7 @@ def install_boot(boot, root, config, firmware):
         uboot = replace(uboot, "imx28-pwsh5.dtb", str(BOOT_PATH / "psh5.dtb"))
         (folder / "gen3_5.bin").write_bytes(uboot)
         (folder / "psh5.dtb").write_bytes(archive.read("imx28-pwsh5.dtb"))
-        (folder / "boot-sources.zip").write_bytes(archive.read("SOURCES.ZIP"))
+        install_boot_sources(archive.read("SOURCES.ZIP"), folder / "boot-sources.zip")
         for name in ("opener.txt", "lilo.txt", "gpl-2.txt"):
             target = folder / "licenses" / name
             target.parent.mkdir(exist_ok=True)
