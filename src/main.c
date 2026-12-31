@@ -1,6 +1,7 @@
 #include "board.h"
 #include "bootstrap.h"
 #include "emulator.h"
+#include "uvc.h"
 #include "view.h"
 #include <string.h>
 
@@ -13,7 +14,7 @@ static struct Story story;
 static struct Contact contact;
 static struct Cursor cursor;
 static bool video_painted, tv_composed, menu_visible, lcd_fallback;
-static bool landscape;
+static bool landscape, external_video;
 static struct Rect landscape_visible;
 static struct Menu menu;
 static struct StatePreview previews[STATE_SLOTS];
@@ -70,6 +71,7 @@ static void poll_input(uint32_t now)
 void emulator_poll_input(void)
 {
     audio_service();
+    if (external_video) uvc_poll();
     poll_input(now_us());
 }
 
@@ -181,15 +183,15 @@ static void paint_playfield(enum LaunchMode mode, unsigned page)
     if (landscape) {
         if (!video_painted) view_landscape_background(framebuffer);
     } else {
-        view_background(framebuffer, mode);
-        view_book(framebuffer, &story, page);
-        view_pad(framebuffer);
+        view_background(framebuffer, mode, external_video);
+        view_book(framebuffer, &story, page, external_video);
+        view_pad(framebuffer, external_video);
         if (menu.settings.options & OPT_PEN_CHECK)
             view_pen_check(framebuffer, (struct Pen){0}, SURFACE_NONE);
     }
-    tv_composed = false;
-    if (video_painted) paint_tv_in_frame();
-    if (menu.settings.options & OPT_DEBUG) paint_debug();
+    tv_composed = external_video;
+    if (video_painted && !external_video) paint_tv_in_frame();
+    if (!external_video && (menu.settings.options & OPT_DEBUG)) paint_debug();
 }
 
 static struct Rect pack_tv(unsigned slot, struct Rect last_native)
@@ -278,6 +280,7 @@ void brain_main(unsigned zero, unsigned mach, uintptr_t dt)
     unsigned frame_us = 1000000 / fps, frame_remainder = 1000000 % fps;
     for (;;) {
         audio_service();
+        if (external_video) uvc_poll();
         bool audible = audio_active();
         uint32_t now = now_us();
         poll_input(now);
@@ -427,7 +430,19 @@ void brain_main(unsigned zero, unsigned mach, uintptr_t dt)
         }
 
         if (running && !suppress_keys && (presses & KEY_HOME)) {
-            landscape = !landscape;
+            if (external_video) {
+                uvc_close();
+                external_video = false;
+            } else if (input.physical & KEY_SHIFT) {
+                if (!uvc_open()) {
+                    show_notice(NOTICE_UVC_ERROR, now);
+                    continue;
+                }
+                external_video = true;
+                landscape = false;
+            } else {
+                landscape = !landscape;
+            }
             input.remap_touch = true;
             suppress_touch = touch.down;
             contact = (struct Contact){0};
@@ -449,7 +464,7 @@ void brain_main(unsigned zero, unsigned mach, uintptr_t dt)
 
         if (suppress_touch) touch.down = false;
         struct Pen pen = {0};
-        if (!landscape) pen = story_pen(&contact, touch);
+        if (!landscape) pen = story_pen(&contact, touch, external_video);
         if (suppress_keys) presses = 0;
         unsigned actions = presses ? game_keys(&menu.settings, presses, !landscape) : 0;
         /* A tap can start and end while the 68000 is still in one frame. */
@@ -484,13 +499,14 @@ void brain_main(unsigned zero, unsigned mach, uintptr_t dt)
         }
         if (requested_notice) show_notice(requested_notice, now);
 
-        const bool debug_on = menu.settings.options & OPT_DEBUG;
+        const bool debug_on = !external_video && (menu.settings.options & OPT_DEBUG);
         int32_t lag = now - next_frame;
         if (running && lag >= 0 && audio_can_frame()) {
             /* In partial mode, prepare each frame the LCD can accept. When
                behind, alternate drawing with a cheaper emulation-only frame
                instead of waiting through another fixed video deadline. */
-            bool video_due = !launch.full_refresh || (int32_t)(now - next_video) >= 0;
+            bool video_due = external_video ? uvc_frame_due(now) :
+                !launch.full_refresh || (int32_t)(now - next_video) >= 0;
             unsigned allowed_skips = audible ? 2 : 1;
             bool draw = !pending_frame && video_due &&
                         (skipped_frames >= allowed_skips || (unsigned)lag < frame_us);
@@ -500,10 +516,17 @@ void brain_main(unsigned zero, unsigned mach, uintptr_t dt)
             latched_buttons = 0;
             touch = input.touch;
             if (suppress_touch) touch.down = false;
-            if (!landscape) pen = story_pen(&contact, touch);
-            pending_frame |= draw;
+            if (!landscape) pen = story_pen(&contact, touch, external_video);
+            if (draw) {
+                if (external_video) {
+                    uvc_frame(&video, now, menu.settings.options & OPT_DEBUG);
+                    video_painted = true;
+                } else {
+                    pending_frame = true;
+                    tv_composed = false;
+                }
+            }
             skipped_frames = draw ? 0 : skipped_frames + 1;
-            if (draw) tv_composed = false;
             now = now_us();
             next_frame += frame_us;
             carry += frame_remainder;
@@ -578,12 +601,12 @@ void brain_main(unsigned zero, unsigned mach, uintptr_t dt)
         if (ui_due) {
             dirty = rect_union(dirty, view_cursor_clear(framebuffer, &cursor));
             if (page != shown_page) {
-                view_book(framebuffer, &story, page);
+                const struct Rect spread = view_book(framebuffer, &story, page, external_video);
                 if (audible) audio_service();
-                dirty = rect_union(dirty, view_spread);
+                dirty = rect_union(dirty, spread);
             }
             const bool pen_check = menu.settings.options & OPT_PEN_CHECK;
-            view_cursor_draw(framebuffer, &cursor, touch.pos, surface, pen_check);
+            view_cursor_draw(framebuffer, &cursor, touch.pos, surface, pen_check, external_video);
             dirty = rect_union(dirty, cursor.area);
             if (moved && pen_check) view_pen_check(framebuffer, pen, surface);
             shown_page = page;

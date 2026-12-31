@@ -327,26 +327,26 @@ class LiveControls(MenuTrial):
         for name in ("audio_start", "audio_stop", "audio_active", "audio_set_level"):
             self.hook(name, getattr(self, name))
 
-    def return_from_audio(self, result):
+    def return_value(self, result):
         self.cpu.reg_write(UC_ARM_REG_R0, result)
         self.cpu.reg_write(UC_ARM_REG_PC, self.cpu.reg_read(UC_ARM_REG_LR))
 
     def audio_start(self, cpu, *_):
         self.started.append(cpu.reg_read(UC_ARM_REG_R1))
         self.stream = True
-        self.return_from_audio(True)
+        self.return_value(True)
 
     def audio_stop(self, _cpu, *_):
         self.stream = False
-        self.return_from_audio(0)
+        self.return_value(0)
 
     def audio_active(self, _cpu, *_):
-        self.return_from_audio(self.stream)
+        self.return_value(self.stream)
 
     def audio_set_level(self, cpu, *_):
         assert self.stream and not self.writes
         self.gains.append(cpu.reg_read(UC_ARM_REG_R0))
-        self.return_from_audio(0)
+        self.return_value(0)
 
     def frame(self, cpu, *_):
         super().frame(cpu)
@@ -366,6 +366,45 @@ class Diagnostics(MenuTrial):
         super().lcd(panel, region)
         if region in ((24, 468, 40, 12), (4, 4, 32, 22)):
             self.debug_windows.add(region)
+
+
+class UvcControls(LiveControls):
+    def __init__(self, disk, script):
+        super().__init__(disk, script)
+        self.external = False
+        self.sent_frames = 0
+
+    def attach(self, *args):
+        super().attach(*args)
+        self.hook("uvc_open", self.open_stream)
+        self.hook("uvc_close", self.close_stream)
+        self.hook("uvc_frame_due", self.frame_due)
+        self.hook("uvc_frame", self.send_frame)
+
+    def open_stream(self, *_):
+        self.external = True
+        self.return_value(1)
+
+    def close_stream(self, *_):
+        self.external = False
+        self.return_value(0)
+
+    def frame_due(self, *_):
+        self.return_value(self.external)
+
+    def send_frame(self, cpu, *_):
+        assert self.external and cpu.reg_read(UC_ARM_REG_R0) == self.addresses["video"]
+        self.sent_frames += 1
+        self.return_value(0)
+
+    def rows(self):
+        if self.key != "UVC":
+            return super().rows()
+        # Home and Shift are in the same matrix column on the SH5.
+        mask = 1 << 16
+        if self.get(PIN+0x720) & self.get(PIN+0xb20) & mask:
+            return (1 << 6) | (1 << 7)
+        return 0
 
 
 class Screenshots(MenuTrial):
@@ -524,6 +563,17 @@ def pen_inactive(trial):
     assert not trial.pen, trial.pen
 
 
+def uvc_layout(trial):
+    assert trial.external and trial.sent_frames
+    assert portrait(trial.tv, 14, 14) == 0xf800
+    assert portrait(trial.tv, 14, 280) == 0x2954
+
+
+def portrait_layout(trial):
+    assert not trial.external
+    assert portrait(trial.tv, 14, 342) == 0xf800
+
+
 def pen_footnote(color):
     def check(trial):
         assert any(portrait(trial.tv, x, 846) == color for x in range(120, 145))
@@ -584,6 +634,14 @@ full = screen_in((0, 0, 854, 480))
 
 def main(nm, boot):
     pack = Path("build/DEMO.BIN").read_bytes()
+    capture_mode = UvcControls(sd_disk(pack, nested=True), [
+        None, *keys("E"), None, *keys(("UVC",)), uvc_layout,
+        (120, 100), None, recorded_pen(0x2f8, 0x3f3),
+        (160, 400), None, recorded_pen(0x1fc, 0x2f7),
+        *keys("H"), portrait_layout,
+    ])
+    run(nm, boot, mode="empty", scenario=capture_mode, fast_ram=True, autoboot=False)
+
     direct_pages = [action for number in (6, 0, 1, 3, 2, 4, 5)
                     for action in (*keys(str(number)), page(number))]
     live = LiveControls(sd_disk(pack), [

@@ -11,8 +11,6 @@ enum {
 
 const struct Rect view_screen = {0, 0, PORTRAIT_W, PORTRAIT_H};
 const struct Rect view_tv = {TV_X, TV_Y, TV_W, TV_H};
-const struct Rect view_spread = {PLAY_MARGIN, BOOK_Y-PLAY_EDGE,
-                                 PLAY_W, BOOK_H+2*PLAY_EDGE+PLAY_GAP};
 _Static_assert(BOOK_X == PLAY_MARGIN + PLAY_EDGE && BOOK_W + 2 * PLAY_EDGE == PLAY_W,
                "book edges must align with the other panels");
 struct ColorRun { uint16_t length, color; };
@@ -172,9 +170,10 @@ void view_boot(uint16_t *fb)
     centered(fb, 527, "CHECKING CARTRIDGE", NAVY, 2);
 }
 
-void view_background(uint16_t *fb, enum LaunchMode mode)
+void view_background(uint16_t *fb, enum LaunchMode mode, bool external_video)
 {
     box(fb, 0, 0, PORTRAIT_W, PORTRAIT_H, YELLOW);
+    if (external_video) return;
     box(fb, PLAY_MARGIN, TV_PANEL_Y, PLAY_W, TV_PANEL_H, NAVY);
     box(fb, PLAY_MARGIN+PLAY_EDGE, TV_PANEL_Y+PLAY_EDGE,
         PLAY_W-2*PLAY_EDGE, TV_PANEL_H-2*PLAY_EDGE, INK);
@@ -188,36 +187,39 @@ void view_background(uint16_t *fb, enum LaunchMode mode)
         label(fb, PLAY_MARGIN, PLAY_FOOTER_Y+4, "STORY ERROR", NAVY, 1);
 }
 
-void view_book(uint16_t *fb, const struct Story *story, unsigned number)
+struct Rect view_book(uint16_t *fb, const struct Story *story, unsigned number, bool external_video)
 {
+    const struct Rect book = story_area(SURFACE_BOOK, external_video);
     const uint16_t *page = story->pages[number];
     bool has_book = false;
     for (unsigned i = 0; i < STORY_PAGES; ++i) has_book |= story->pages[i] != NULL;
 
-    const unsigned gap_y = BOOK_Y+BOOK_H+PLAY_EDGE;
-    box(fb, PLAY_MARGIN, BOOK_Y-PLAY_EDGE, PLAY_W, BOOK_H+2*PLAY_EDGE, NAVY);
+    const unsigned gap_y = book.y+book.h+PLAY_EDGE;
+    box(fb, PLAY_MARGIN, book.y-PLAY_EDGE, PLAY_W, BOOK_H+2*PLAY_EDGE, NAVY);
     box(fb, PLAY_MARGIN, gap_y, PLAY_W, PLAY_GAP, YELLOW);
     if (page) {
-        image(fb, page, BOOK_X, BOOK_Y, BOOK_W, BOOK_H);
+        image(fb, page, book.x, book.y, book.w, book.h);
     } else {
-        box(fb, BOOK_X, BOOK_Y, BOOK_W, BOOK_H, PAPER);
+        box(fb, book.x, book.y, book.w, book.h, PAPER);
         if (has_book)
-            box(fb, BOOK_X+BOOK_W/2-1, BOOK_Y, 2, BOOK_H, GUTTER);
+            box(fb, book.x+book.w/2-1, book.y, 2, book.h, GUTTER);
         else
-            centered(fb, BOOK_Y+(BOOK_H-21)/2, "NO BOOK", NAVY, 3);
+            centered(fb, book.y+(book.h-21)/2, "NO BOOK", NAVY, 3);
     }
     if (has_book) {
         const char count[] = {(char)('0'+number),' ','/',' ','6',0};
         centered(fb, gap_y+(PLAY_GAP-7)/2, count, NAVY, 1);
     }
+    return (struct Rect){PLAY_MARGIN, book.y-PLAY_EDGE, PLAY_W, BOOK_H+2*PLAY_EDGE+PLAY_GAP};
 }
 
-void view_pad(uint16_t *fb)
+void view_pad(uint16_t *fb, bool external_video)
 {
-    box(fb, PLAY_MARGIN, PAD_Y-PLAY_EDGE, PLAY_W, PAD_H+2*PLAY_EDGE, NAVY);
-    box(fb, PAD_X, PAD_Y, PAD_W, PAD_H, PAD_BLUE);
+    const struct Rect pad = story_area(SURFACE_PAD, external_video);
+    box(fb, PLAY_MARGIN, pad.y-PLAY_EDGE, PLAY_W, pad.h+2*PLAY_EDGE, NAVY);
+    box(fb, pad.x, pad.y, pad.w, pad.h, PAD_BLUE);
     const unsigned grid_x = PAD_X+(PAD_W-6*62-2)/2;
-    const unsigned grid_y = PAD_Y+(PAD_H-3*50-2)/2;
+    const unsigned grid_y = pad.y+(pad.h-3*50-2)/2;
     for (unsigned x = grid_x; x <= grid_x+6*62; x += 62)
         for (unsigned y = grid_y; y <= grid_y+3*50; y += 50)
             box(fb, x, y, 2, 2, GRID);
@@ -225,7 +227,7 @@ void view_pad(uint16_t *fb)
     for (unsigned right = 0; right < 2; ++right) {
         const unsigned x = PAD_X+(right ? PAD_W-INSET-GUIDE : INSET);
         for (unsigned bottom = 0; bottom < 2; ++bottom) {
-            const unsigned y = PAD_Y+(bottom ? PAD_H-INSET-GUIDE : INSET);
+            const unsigned y = pad.y+(bottom ? pad.h-INSET-GUIDE : INSET);
             box(fb, x, y+(bottom ? GUIDE-1 : 0), GUIDE, 1, PAD_GUIDE);
             box(fb, x+(right ? GUIDE-1 : 0), y, 1, GUIDE, PAD_GUIDE);
         }
@@ -245,12 +247,10 @@ struct Rect view_cursor_clear(uint16_t *fb, struct Cursor *cursor)
 }
 
 void view_cursor_draw(uint16_t *fb, struct Cursor *cursor, struct Point p, enum Surface surface,
-                      bool pen_check)
+                      bool pen_check, bool external_video)
 {
     if (surface == SURFACE_NONE) return;
-    const struct Rect clip = surface == SURFACE_BOOK ?
-        (struct Rect){BOOK_X, BOOK_Y, BOOK_W, BOOK_H} :
-        (struct Rect){PAD_X, PAD_Y, PAD_W, PAD_H};
+    const struct Rect clip = story_area(surface, external_video);
     if (p.x < clip.x || p.x >= clip.x+clip.w || p.y < clip.y || p.y >= clip.y+clip.h)
         return;
     const unsigned left = p.x > clip.x+CURSOR_RADIUS ? p.x-CURSOR_RADIUS : clip.x;
@@ -668,7 +668,7 @@ struct Rect view_notice(uint16_t *fb, bool landscape, enum PlayNotice notice,
 
     char volume[] = "VOL 00";
     digits(volume+4, level, 2);
-    const char *line = notice == NOTICE_SOUND ? "SOUND" : "SHOT";
+    const char *line = notice == NOTICE_SOUND ? "SOUND" : notice == NOTICE_UVC_ERROR ? "USB" : "SHOT";
     const char *state = notice == NOTICE_SOUND ? (audible ? "ON" : "OFF") :
                         notice == NOTICE_SHOT_OK ? "SAVED" : "ERROR";
     if (landscape) {

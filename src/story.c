@@ -141,20 +141,17 @@ KeyMask portrait_keys(KeyMask keys)
            ((keys & KEY_LEFT) >> 2);
 }
 
-static enum Surface hit(struct Point p)
+static bool contains(struct Rect area, struct Point point)
 {
-    if (p.x >= BOOK_X && p.x < BOOK_X + BOOK_W &&
-        p.y >= BOOK_Y && p.y < BOOK_Y + BOOK_H)
-        return SURFACE_BOOK;
-    if (p.x >= PAD_X && p.x < PAD_X + PAD_W &&
-        p.y >= PAD_Y && p.y < PAD_Y + PAD_H)
-        return SURFACE_PAD;
-    return SURFACE_NONE;
+    return point.x - area.x < area.w && point.y - area.y < area.h;
 }
 
-struct Pen story_pen(struct Contact *contact, struct Touch touch)
+struct Pen story_pen(struct Contact *contact, struct Touch touch, bool external_video)
 {
-    enum Surface surface = hit(touch.pos);
+    const struct Rect book = story_area(SURFACE_BOOK, external_video);
+    const struct Rect pad = story_area(SURFACE_PAD, external_video);
+    const enum Surface surface = contains(book, touch.pos) ? SURFACE_BOOK :
+                                 contains(pad, touch.pos) ? SURFACE_PAD : SURFACE_NONE;
     if (touch.down && !contact->down)
         contact->surface = surface;
     if (!touch.down)
@@ -165,14 +162,14 @@ struct Pen story_pen(struct Contact *contact, struct Touch touch)
 
     if (surface == SURFACE_BOOK) {
         return (struct Pen){
-            0x03c + (touch.pos.x-BOOK_X) * (0x17c-0x03c) / (BOOK_W-1),
-            0x2f8 + (touch.pos.y-BOOK_Y) * (0x3f3-0x2f8) / (BOOK_H-1),
+            0x03c + (touch.pos.x-book.x) * (0x17c-0x03c) / (BOOK_W-1),
+            0x2f8 + (touch.pos.y-book.y) * (0x3f3-0x2f8) / (BOOK_H-1),
             true,
         };
     }
     return (struct Pen){
-        0x03c + (touch.pos.x-PAD_X) * (0x17c-0x03c) / (PAD_W-1),
-        0x1fc + (touch.pos.y-PAD_Y) * (0x2f7-0x1fc) / (PAD_H-1),
+        0x03c + (touch.pos.x-pad.x) * (0x17c-0x03c) / (PAD_W-1),
+        0x1fc + (touch.pos.y-pad.y) * (0x2f7-0x1fc) / (pad.h-1),
         true,
     };
 }

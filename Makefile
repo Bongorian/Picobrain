@@ -143,6 +143,7 @@ emulate: build/brain.zImage build/DEMO.BIN build/psg-test
 	build/psg-test
 	python3 tests/arm.py "$(CROSS_COMPILE)nm" $(if $(EMULATE_BOOT),"$(EMULATE_BOOT)")
 	python3 tests/menu_arm.py "$(CROSS_COMPILE)nm" $(if $(EMULATE_BOOT),"$(EMULATE_BOOT)")
+	python3 tests/uvc_arm.py "$(CROSS_COMPILE)nm"
 
 build/test: src/story.c src/view.c src/boot-mark.S tests/story.c src/story.h src/view.h src/bootstrap.h $(MARKS)
 	@mkdir -p $(@D)

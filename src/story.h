@@ -45,6 +45,13 @@ struct Calibration { uint16_t raw[3][2]; };
 enum AudioRoute { AUDIO_SPEAKER, AUDIO_HEADPHONES, AUDIO_ROUTES };
 enum { SPEAKER_MAX = 18, HEADPHONES_MAX = 24, AUDIO_DEFAULT_LEVEL = 8 };
 enum Surface { SURFACE_NONE, SURFACE_BOOK, SURFACE_PAD };
+static inline struct Rect story_area(enum Surface surface, bool external_video)
+{
+    const unsigned shift = external_video ? TV_PANEL_H + PLAY_GAP : 0;
+    return surface == SURFACE_BOOK
+        ? (struct Rect){BOOK_X, BOOK_Y-shift, BOOK_W, BOOK_H}
+        : (struct Rect){PAD_X, PAD_Y-shift, PAD_W, PAD_H+shift};
+}
 struct Pen { unsigned x, y; bool down; };
 struct Contact { enum Surface surface; bool down; };
 
@@ -63,5 +70,5 @@ struct Point calibrated_touch(const struct Calibration *calibration, unsigned rx
 size_t landscape_index(unsigned x, unsigned y);
 struct Rect rect_union(struct Rect a, struct Rect b);
 KeyMask portrait_keys(KeyMask keys);
-struct Pen story_pen(struct Contact *contact, struct Touch touch);
+struct Pen story_pen(struct Contact *contact, struct Touch touch, bool external_video);
 unsigned page_move(unsigned page, unsigned presses, KeyMask physical);
