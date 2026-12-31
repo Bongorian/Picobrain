@@ -51,7 +51,7 @@ static struct Video frame;
 
 static struct {
     bool open, configured, committed, setup_pending, high_speed, sending;
-    bool video_in_flight, timing_marker;
+    bool video_in_flight, timing_marker, repeat_pairs;
     uint8_t set_selector, fid, request_error;
     uint16_t frame_number;
     uint32_t setup[2], next_frame;
@@ -311,45 +311,94 @@ static inline uint32_t yuy2_pair(uint16_t a, uint16_t b)
            (chroma & 0xff00ff00);
 }
 
+static __attribute__((noinline)) void convert_repeating(uint32_t *out, const uint16_t *source,
+                                                       unsigned count)
+{
+    const uint16_t *aligned = __builtin_assume_aligned(source, 4);
+    uint32_t previous = 0, converted = 0x80108010u;
+    /* Tile runs often repeat the same pair. Load both RGB565 pixels at
+       once and reuse their YUY2 word until either color changes. */
+    for (unsigned i = 0; i < count; ++i) {
+        uint32_t pixels;
+        __builtin_memcpy(&pixels, aligned + 2*i, sizeof pixels);
+        if (pixels != previous) {
+            previous = pixels;
+            converted = yuy2_pair((uint16_t)pixels, pixels >> 16);
+        }
+        out[i] = converted;
+    }
+}
+
+static inline void convert_pairs(uint32_t *out, const uint16_t *source, unsigned count, unsigned step)
+{
+    if (stream.repeat_pairs && !((uintptr_t)source & 3u))
+        convert_repeating(out, source, count);
+    else
+        for (unsigned i = 0; i < count; ++i, source += 2*step)
+            out[i] = yuy2_pair(source[0], source[step]);
+}
+
+static __attribute__((noinline)) void render_span(uint32_t *out, const uint16_t *row,
+                                                  unsigned x, unsigned end, unsigned left,
+                                                  unsigned width, unsigned pair_shift)
+{
+    const unsigned advance = 1u << pair_shift, step = advance/2;
+    const unsigned right = left+width;
+    if (row) {
+        for (; x < end && x+step < left; x += advance) *out++ = 0x80108010u;
+        if (x < end && x < left) {
+            const uint16_t b = x+step < right ? row[x+step-left] : 0;
+            *out++ = yuy2_pair(0, b);
+            x += advance;
+        }
+        if (x < end && x+step < right) {
+            const unsigned available = ((right-1-x-step) >> pair_shift)+1;
+            const unsigned room = (end-x) >> pair_shift;
+            const unsigned count = available < room ? available : room;
+            convert_pairs(out, row+x-left, count, step);
+            out += count;
+            x += count*advance;
+        }
+        if (x < end && x < right) {
+            *out++ = yuy2_pair(row[x-left], 0);
+            x += advance;
+        }
+    }
+    for (; x < end; x += advance) *out++ = 0x80108010u;
+}
+
 static void prepare_video_packet(void)
 {
     struct VideoPacket *packet = &packets[stream.packet_slot];
-    const unsigned step = stream.high_speed ? 1 : 2;
+    const unsigned pair_shift = stream.high_speed ? 1 : 2;
+    const unsigned advance = 1u << pair_shift;
     const unsigned left = (HS_W-frame.w)/2, top = (HS_H-frame.h)/2;
     unsigned x = stream.x, y = stream.y, n = 0;
     while (n < PACKET_DATA/4 && y < HS_H) {
         const uint16_t *row = y-top < frame.h ? frame.pixels[frame.y+y-top] + frame.x : NULL;
         const unsigned room = PACKET_DATA/4-n;
-        const unsigned remaining = (HS_W-x)/(2*step);
+        const unsigned remaining = (HS_W-x) >> pair_shift;
         const unsigned count = remaining < room ? remaining : room;
-        const unsigned end = x+count*2*step;
-        if (row && x >= left && end-step < left+frame.w) {
-            const uint16_t *start = row + x-left;
-            for (unsigned i = 0; i < count; ++i, start += 2*step)
-                packet->pairs[n++] = yuy2_pair(start[0], start[step]);
-        } else if (row) {
-            for (unsigned at = x; at < end; at += 2*step) {
-                const uint16_t a = at-left < frame.w ? row[at-left] : 0;
-                const uint16_t b = at+step-left < frame.w ? row[at+step-left] : 0;
-                packet->pairs[n++] = yuy2_pair(a, b);
-            }
-        } else {
-            for (unsigned i = 0; i < count; ++i) packet->pairs[n++] = 0x80108010u;
-        }
+        const unsigned end = x+count*advance;
+        if (row && x >= left && end-advance/2 < left+frame.w)
+            convert_pairs(&packet->pairs[n], row+x-left, count, advance/2);
+        else
+            render_span(&packet->pairs[n], row, x, end, left, frame.w, pair_shift);
         /* Optional strip for counting source frames in a desktop recording. */
         if (stream.timing_marker && y < 8) {
-            unsigned i = n-count;
-            for (unsigned at = x; at < end; at += 2*step) {
+            unsigned i = n;
+            for (unsigned at = x; at < end; at += advance) {
                 const unsigned cell = at / 16;
                 const bool white = cell == 1 || cell == 19 ||
                     (cell >= 3 && cell < 19 && (stream.frame_number >> (cell-3) & 1u));
                 packet->pairs[i++] = white ? 0x80eb80ebu : 0x80108010u;
             }
         }
+        n += count;
         x = end;
         if (x == HS_W) {
             x = 0;
-            y += step;
+            y += advance/2;
         }
     }
     stream.x = x;
@@ -437,10 +486,26 @@ bool uvc_frame_due(uint32_t now)
            !((USB_REG(PRIME) | USB_REG(FLUSH) | USB_REG(BUSY)) & VIDEO_BIT);
 }
 
+static bool repeated_pairs(const struct Video *source)
+{
+    unsigned matches = 0, total = 0;
+    /* Sample several scanlines at different tile offsets. Leave the simpler
+       conversion loop in use for frames with little repetition. */
+    for (unsigned band = 0; band < 4; ++band) {
+        const uint16_t *row = source->pixels[source->y + source->h*(2*band+1)/8] + source->x;
+        for (unsigned x = 2*band; x+3 < source->w; x += 16) {
+            matches += row[x] == row[x+2] && row[x+1] == row[x+3];
+            ++total;
+        }
+    }
+    return matches*3 > total;
+}
+
 void uvc_frame(const struct Video *source, uint32_t now, bool timing_marker)
 {
     if (!uvc_frame_due(now) || !source->w || !source->h) return;
     frame = *source;
+    stream.repeat_pairs = stream.high_speed && repeated_pairs(source);
     stream.x = stream.y = 0;
     stream.timing_marker = timing_marker;
     ++stream.frame_number;
